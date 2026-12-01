@@ -44,6 +44,36 @@ export async function authenticateAndVerifyCsrf(
   }
 }
 
+export function getClientIp(req: Request): string | null {
+  const ip = req.ip;
+  if (!ip) return null;
+  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+}
+
+export async function optionalAuthenticate(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  const token = req.cookies.access_token;
+  if (!token || !jwtSecret) return next(); // guest
+
+  try {
+    const decoded = Jwt.verify(token, jwtSecret);
+    if (typeof decoded === "string") return next();
+
+    const validAfter =
+      Number(await redis.get(`auth:valid_after:${decoded.sub}`)) || 0;
+    if (!decoded.iat || decoded.iat < validAfter) return next();
+
+    req.user = decoded as JwtPayload;
+
+    return doubleCsrfProtection(req, res, next);
+  } catch {
+    return next(); // expired/invalid token: treat as guest
+  }
+}
+
 export function validateRegisterInput(
   req: Request,
   res: Response,
