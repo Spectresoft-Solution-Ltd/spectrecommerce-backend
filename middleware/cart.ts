@@ -32,6 +32,32 @@ const validateCartInputs = async (
   }
 };
 
+const validateCartQuery = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const querySchema = z.object({
+      store_id: z.coerce.number(),
+      product_id: z.coerce.number(),
+    });
+
+    const result = querySchema.safeParse(req.params);
+    if (!result.success)
+      return res
+        .status(400)
+        .json({ success: false, message: "invalid or missing path param" });
+
+    next();
+  } catch (err) {
+    console.error("failed to validate cart query", err);
+    return res
+      .status(500)
+      .json({ success: false, message: "Could not validate cart query" });
+  }
+};
+
 function ensureGuestId(req: Request, res: Response, next: NextFunction) {
   if (req.user) return next();
 
@@ -50,4 +76,4 @@ function ensureGuestId(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-export { validateCartInputs, ensureGuestId };
+export { validateCartInputs, ensureGuestId, validateCartQuery };

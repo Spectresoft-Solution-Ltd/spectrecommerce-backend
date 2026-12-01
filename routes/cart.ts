@@ -1,8 +1,13 @@
 import { Router, type Request, type Response } from "express";
 import { prisma } from "../lib/prisma.js";
-import { ensureGuestId, validateCartInputs } from "../middleware/cart.js";
+import {
+  ensureGuestId,
+  validateCartInputs,
+  validateCartQuery,
+} from "../middleware/cart.js";
 import { getClientIp, optionalAuthenticate } from "../middleware/auth.js";
 import { hashIp } from "../utils/algorithm/index.js";
+import { getOrCreateCart } from "../utils/functions/index.js";
 
 const router = Router();
 
@@ -16,7 +21,9 @@ router.get(
 
       const guestId: string | undefined = req.cookies?.guest_id;
 
-      const where = user ? { user_id: user.id } : { guest_id: guestId };
+      const where = user
+        ? { user_id: Number(user.sub) }
+        : { guest_id: guestId };
 
       const carts = await prisma.cart.findMany({
         where,
@@ -74,7 +81,7 @@ router.post(
           .json({ success: false, message: "Product for store not found" });
 
       if (product.stock_quantity < 1)
-        return res.status(404).json({
+        return res.status(409).json({
           success: false,
           message: "Product for store is out of stock!",
         });
@@ -83,7 +90,7 @@ router.post(
         ? { user_id: Number(user.sub) }
         : { guest_id: guest, ip_address: ip };
 
-      const cart = await prisma.cart.upsert({
+      const cart = await getOrCreateCart({
         where: user
           ? { store_id_user_id: { store_id, user_id: Number(user.sub) } }
           : { store_id_guest_id: { store_id, guest_id: guest } },
@@ -91,20 +98,46 @@ router.post(
         update: user ? {} : { ip_address: ip },
       });
 
-      const existing = await prisma.cartItem.findUnique({
-        where: { cart_id_product_id: { cart_id: cart.id, product_id } },
-      });
+      const affected = await prisma.$executeRaw`
+  INSERT INTO "CartItem" (cart_id, store_id, product_id, quantity)
+  SELECT
+    ${cart.id}::int,
+    ${store_id}::int,
+    p.id,
+    LEAST(${quantity}::int, p.stock_quantity)
+  FROM "Product" p
+  WHERE p.id = ${product_id}::int
+    AND p.store_id = ${store_id}::int
+    AND p.is_active = true
+    AND p.stock_quantity > 0
 
-      const newQty = Math.min(
-        (existing?.quantity ?? 0) + quantity,
-        product.stock_quantity,
-      );
+  ON CONFLICT (cart_id, product_id)
+  DO UPDATE SET
+    quantity = LEAST(
+      "CartItem".quantity + ${quantity}::int,
+      (SELECT stock_quantity
+       FROM "Product"
+       WHERE id = ${product_id}::int
+         AND store_id = ${store_id}::int
+         AND is_active = true
+      )
+    )
+  WHERE EXISTS (
+    SELECT 1
+    FROM "Product"
+    WHERE id = ${product_id}::int
+      AND store_id = ${store_id}::int
+      AND is_active = true
+      AND stock_quantity > 0
+  );
+`;
 
-      await prisma.cartItem.upsert({
-        where: { cart_id_product_id: { cart_id: cart.id, product_id } },
-        create: { cart_id: cart.id, store_id, product_id, quantity: newQty },
-        update: { quantity: newQty },
-      });
+      if (affected === 0) {
+        return res.status(409).json({
+          success: false,
+          message: "Product is no longer available",
+        });
+      }
 
       return res.json({ success: true });
     } catch (err) {
@@ -112,6 +145,113 @@ router.post(
       return res
         .status(500)
         .json({ success: false, message: "Couldn't add item(s) to cart" });
+    }
+  },
+);
+
+router.patch(
+  "/cart",
+  optionalAuthenticate,
+  ensureGuestId,
+  validateCartInputs,
+  async (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+      const guest = req.cookies.guest_id;
+      const { product_id, store_id, quantity } = req.body;
+
+      const cart = await prisma.cart.findUnique({
+        where: user
+          ? { store_id_user_id: { store_id, user_id: Number(user.sub) } }
+          : { store_id_guest_id: { store_id, guest_id: guest } },
+      });
+
+      if (!cart)
+        return res
+          .status(404)
+          .json({ success: false, message: "Cart not found" });
+
+      const product = await prisma.product.findFirst({
+        where: { id: product_id, store_id, is_active: true },
+      });
+
+      if (!product)
+        return res
+          .status(404)
+          .json({ success: false, message: "Product for store not found" });
+
+      if (product.stock_quantity < 1) {
+        return res.status(409).json({
+          success: false,
+          message: "Product is currently out of stock",
+        });
+      }
+
+      const newQty = Math.min(quantity, product.stock_quantity);
+
+      const result = await prisma.cartItem.updateMany({
+        where: { cart_id: cart.id, product_id },
+        data: { quantity: newQty },
+      });
+
+      if (result.count === 0)
+        return res
+          .status(404)
+          .json({ success: false, message: "Item not in cart" });
+
+      return res.json({
+        success: true,
+        message: "cart item update was successful",
+      });
+    } catch (err) {
+      console.error("Failed to update cart item:", err);
+      return res
+        .status(500)
+        .json({ success: false, message: "Couldn't update cart item" });
+    }
+  },
+);
+
+router.delete(
+  "/cart/:store_id/:product_id",
+  optionalAuthenticate,
+  ensureGuestId,
+  validateCartQuery,
+  async (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+      const guest = req.cookies.guest_id;
+      const store_id = Number(req.params.store_id);
+      const product_id = Number(req.params.product_id);
+
+      const cart = await prisma.cart.findUnique({
+        where: user
+          ? { store_id_user_id: { store_id, user_id: Number(user.sub) } }
+          : { store_id_guest_id: { store_id, guest_id: guest } },
+      });
+
+      if (!cart)
+        return res
+          .status(404)
+          .json({ success: false, message: "Cart not found" });
+
+      await prisma.$transaction(async (tx) => {
+        await tx.cartItem.deleteMany({
+          where: { cart_id: cart.id, product_id },
+        });
+        const remaining = await tx.cartItem.count({
+          where: { cart_id: cart.id },
+        });
+
+        if (remaining === 0) await tx.cart.delete({ where: { id: cart.id } });
+      });
+
+      return res.json({ success: true });
+    } catch (err) {
+      console.error("Failed to remove cart item:", err);
+      return res
+        .status(500)
+        .json({ success: false, message: "Couldn't remove cart item" });
     }
   },
 );

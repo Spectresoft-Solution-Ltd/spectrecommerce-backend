@@ -2,6 +2,8 @@ import sharp from "sharp";
 import { Readable } from "node:stream";
 import type { UploadApiResponse } from "cloudinary";
 import { cloudinary } from "../../lib/cloudinanry.js";
+import { prisma } from "../../lib/prisma.js";
+import { Prisma } from "../../generated/prisma/client.js";
 
 export async function optimizeImage(buffer: Buffer): Promise<Buffer> {
   return sharp(buffer)
@@ -51,3 +53,17 @@ export const uploadToCloudinary = (
     Readable.from([buffer]).pipe(uploadStream);
   });
 };
+
+export async function getOrCreateCart(args: Prisma.CartUpsertArgs) {
+  try {
+    return await prisma.cart.upsert(args);
+  } catch (e) {
+    if (
+      e instanceof Prisma.PrismaClientKnownRequestError &&
+      e.code === "P2002"
+    ) {
+      return await prisma.cart.upsert(args); // row now exists, so this takes the update path
+    }
+    throw e;
+  }
+}
