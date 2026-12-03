@@ -1,5 +1,10 @@
 import "dotenv/config";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  createHmac,
+} from "node:crypto";
 
 const algorithm = "aes-256-gcm";
 
@@ -69,6 +74,13 @@ export function decryptData(encryptedData: string): string {
   ]);
 
   return decrypted.toString("utf8");
+}
+
+export function hashIp(ip: string | null): string | null {
+  if (!ip) return null;
+
+  const key = getEncryptionKey();
+  return createHmac("sha256", key).update(ip).digest("hex");
 }
 
 // node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
