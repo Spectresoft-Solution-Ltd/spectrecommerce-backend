@@ -67,3 +67,11 @@ export async function getOrCreateCart(args: Prisma.CartUpsertArgs) {
     throw e;
   }
 }
+
+export const serializeBigInt = (data: unknown) => {
+  return JSON.parse(
+    JSON.stringify(data, (_, value) =>
+      typeof value === "bigint" ? Number(value) : value,
+    ),
+  );
+};

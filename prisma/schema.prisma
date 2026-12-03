@@ -103,6 +103,7 @@ model Product {
   is_active      Boolean
   created_at     DateTime        @default(now())
   updated_at     DateTime        @updatedAt
+  deleted_at     DateTime?
   productImages  ProductImages[]
   cartItems      CartItem[]
   orderItems     OrderItems[]

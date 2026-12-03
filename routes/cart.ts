@@ -7,7 +7,7 @@ import {
 } from "../middleware/cart.js";
 import { getClientIp, optionalAuthenticate } from "../middleware/auth.js";
 import { hashIp } from "../utils/algorithm/index.js";
-import { getOrCreateCart } from "../utils/functions/index.js";
+import { getOrCreateCart, serializeBigInt } from "../utils/functions/index.js";
 
 const router = Router();
 
@@ -39,16 +39,36 @@ router.get(
         },
       });
 
-      //check if store has deleted product the  silently remove from cart before grouping
-
       const groupedByStore = carts.map((cart) => ({
         store: cart.store,
-        items: cart.cartItems,
+        items: cart.cartItems.map((item) => {
+          const product = item.product;
+
+          const isAvailable =
+            !!product &&
+            product.is_active &&
+            product.deleted_at === null &&
+            product.stock_quantity > 0;
+
+          return {
+            ...item,
+            is_available: isAvailable,
+            status: !product
+              ? "Product has been removed from store"
+              : product.deleted_at !== null
+                ? "Product has been removed from store"
+                : !product.is_active
+                  ? "Product temporarily unavailable"
+                  : product.stock_quantity <= 0
+                    ? "Product is temporarily out of stock"
+                    : "In stock",
+          };
+        }),
       }));
 
-      return res.json({ success: true, data: groupedByStore });
+      return res.json({ success: true, data: serializeBigInt(groupedByStore) });
     } catch (err) {
-      console.error("Failed to add items to cart:", err);
+      console.error("Failed to get cart items:", err);
       return res
         .status(500)
         .json({ success: false, message: "Couldn't add item(s) to cart" });
@@ -139,7 +159,7 @@ router.post(
         });
       }
 
-      return res.json({ success: true });
+      return res.json({ success: true, message: "Product added to cart" });
     } catch (err) {
       console.error("Failed to get cart item(s):", err);
       return res
