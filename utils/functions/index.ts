@@ -4,6 +4,8 @@ import type { UploadApiResponse } from "cloudinary";
 import { cloudinary } from "../../lib/cloudinanry.js";
 import { prisma } from "../../lib/prisma.js";
 import { Prisma } from "../../generated/prisma/client.js";
+import { redis } from "../../lib/redis.js";
+import { AffectedCart } from "../types/cart.js";
 
 export async function optimizeImage(buffer: Buffer): Promise<Buffer> {
   return sharp(buffer)
@@ -74,4 +76,33 @@ export const serializeBigInt = (data: unknown) => {
       typeof value === "bigint" ? Number(value) : value,
     ),
   );
+};
+
+// for use on merchant products update and delete actions
+export const invalidateCartCache = async (
+  affectedCarts: AffectedCart[],
+): Promise<boolean> => {
+  if (!affectedCarts.length) return false;
+
+  const cacheKeys = [
+    ...new Set(
+      affectedCarts.map(({ cart }) =>
+        cart.user_id
+          ? `cart:user:${cart.user_id}`
+          : cart.guest_id
+            ? `cart:guest:${cart.guest_id}`
+            : null,
+      ),
+    ),
+  ].filter((key): key is string => key !== null);
+
+  if (!cacheKeys.length) return false;
+
+  try {
+    const deletedCount = await redis.del(...cacheKeys);
+    return deletedCount > 0;
+  } catch (error) {
+    console.error("Failed to invalidate cart cache:", error);
+    return false;
+  }
 };

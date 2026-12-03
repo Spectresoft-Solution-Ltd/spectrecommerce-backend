@@ -8,6 +8,7 @@ import {
 import { getClientIp, optionalAuthenticate } from "../middleware/auth.js";
 import { hashIp } from "../utils/algorithm/index.js";
 import { getOrCreateCart, serializeBigInt } from "../utils/functions/index.js";
+import { redis } from "../lib/redis.js";
 
 const router = Router();
 
@@ -25,6 +26,23 @@ router.get(
         ? { user_id: Number(user.sub) }
         : { guest_id: guestId };
 
+      const cacheKey = user ? `cart:user:${user.sub}` : `cart:guest:${guestId}`;
+
+      let cachedCart: string | null = null;
+
+      try {
+        cachedCart = await redis.get(cacheKey);
+      } catch (redisError) {
+        console.error("Cart cache retrieval failed:", redisError);
+      }
+
+      if (cachedCart) {
+        return res.status(200).json({
+          success: true,
+          message: "Cart retrieval successful",
+          data: JSON.parse(cachedCart),
+        });
+      }
       const carts = await prisma.cart.findMany({
         where,
         include: {
@@ -66,7 +84,15 @@ router.get(
         }),
       }));
 
-      return res.json({ success: true, data: serializeBigInt(groupedByStore) });
+      const data = serializeBigInt(groupedByStore);
+
+      await redis.set(cacheKey, JSON.stringify(data), "EX", 5 * 60);
+
+      return res.json({
+        success: true,
+        message: "cart retrieval successful",
+        data,
+      });
     } catch (err) {
       console.error("Failed to get cart items:", err);
       return res
@@ -87,12 +113,19 @@ router.post(
 
       const guest = req.cookies.guest_id;
 
+      const cacheKey = user ? `cart:user:${user.sub}` : `cart:guest:${guest}`;
+
       const { product_id, store_id, quantity } = req.body;
 
       const ip = hashIp(getClientIp(req));
 
       const product = await prisma.product.findFirst({
-        where: { id: product_id, store_id: store_id, is_active: true },
+        where: {
+          id: product_id,
+          store_id: store_id,
+          is_active: true,
+          deleted_at: null,
+        },
       });
 
       if (!product)
@@ -159,6 +192,12 @@ router.post(
         });
       }
 
+      try {
+        await redis.del(cacheKey);
+      } catch (redisError) {
+        console.error("Failed to invalidate cache", redisError);
+      }
+
       return res.json({ success: true, message: "Product added to cart" });
     } catch (err) {
       console.error("Failed to get cart item(s):", err);
@@ -177,7 +216,11 @@ router.patch(
   async (req: Request, res: Response) => {
     try {
       const user = req.user;
+
       const guest = req.cookies.guest_id;
+
+      const cacheKey = user ? `cart:user:${user.sub}` : `cart:guest:${guest}`;
+
       const { product_id, store_id, quantity } = req.body;
 
       const cart = await prisma.cart.findUnique({
@@ -192,7 +235,7 @@ router.patch(
           .json({ success: false, message: "Cart not found" });
 
       const product = await prisma.product.findFirst({
-        where: { id: product_id, store_id, is_active: true },
+        where: { id: product_id, store_id, is_active: true, deleted_at: null },
       });
 
       if (!product)
@@ -219,6 +262,12 @@ router.patch(
           .status(404)
           .json({ success: false, message: "Item not in cart" });
 
+      try {
+        await redis.del(cacheKey);
+      } catch (redisError) {
+        console.error("Failed to invalidate cache", redisError);
+      }
+
       return res.json({
         success: true,
         message: "cart item update was successful",
@@ -240,9 +289,14 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const user = req.user;
+
       const guest = req.cookies.guest_id;
+
       const store_id = Number(req.params.store_id);
+
       const product_id = Number(req.params.product_id);
+
+      const cacheKey = user ? `cart:user:${user.sub}` : `cart:guest:${guest}`;
 
       const cart = await prisma.cart.findUnique({
         where: user
@@ -265,6 +319,12 @@ router.delete(
 
         if (remaining === 0) await tx.cart.delete({ where: { id: cart.id } });
       });
+
+      try {
+        await redis.del(cacheKey);
+      } catch (redisError) {
+        console.error("Failed to invalidate cache", redisError);
+      }
 
       return res.json({ success: true });
     } catch (err) {
