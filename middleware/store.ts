@@ -562,7 +562,7 @@ const requireStorePermission = (permission: StorePermission) => {
       }
 
       const user_id = Number(user.sub);
-      const store_id = Number(req.query.id);
+      const store_id = Number(req.query.id || req.params.store_id);
 
       if (!store_id || store_id <= 0) {
         return res.status(400).json({

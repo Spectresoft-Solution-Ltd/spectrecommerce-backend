@@ -3,6 +3,7 @@ import authRouter from "./authentication.js";
 import profileRouter from "./settings.js";
 import storeRouter from "./store.js";
 import productRouter from "./products.js";
+import cartRouter from "./cart.js";
 
 const api = Router();
 
@@ -10,5 +11,6 @@ api.use(authRouter);
 api.use(profileRouter);
 api.use(storeRouter);
 api.use(productRouter);
+api.use(cartRouter);
 
 export default api;

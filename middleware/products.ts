@@ -4,8 +4,12 @@ import { CloudinaryRequest } from "../utils/types/index.js";
 import { UploadApiResponse } from "cloudinary";
 import sharp from "sharp";
 import { cloudinary } from "../lib/cloudinanry.js";
-import { prisma } from "../lib/prisma.js";
 import { uploadToCloudinary } from "../utils/functions/index.js";
+import {
+  paginationSchema,
+  productFiltersSchema,
+} from "../utils/functions/products.js";
+import { requireStorePermission } from "./store.js";
 import type { Currency } from "../generated/prisma/enums.js";
 
 const parsePrices = (value: unknown) => {
@@ -183,14 +187,6 @@ const validateProductUpdateInput = async (
         z.number().int().min(0).optional(),
       ),
 
-      category_id: z.preprocess(
-        (value) =>
-          typeof value === "string" && value.trim() !== ""
-            ? Number(value)
-            : value,
-        z.number().int().positive().optional(),
-      ),
-
       prices: z.preprocess(
         parsePrices,
         z
@@ -236,6 +232,12 @@ const validateProductUpdateInput = async (
       .positive()
       .safeParse(req.query.id);
 
+    const categoryIdParam = z.coerce
+      .number()
+      .int()
+      .positive()
+      .safeParse(req.query.category_id);
+
     const productIdParam = z.coerce
       .number()
       .int()
@@ -250,11 +252,15 @@ const validateProductUpdateInput = async (
       });
     }
 
-    if (!storeIdParam.success || !productIdParam.success) {
+    if (
+      !storeIdParam.success ||
+      !categoryIdParam.success ||
+      !productIdParam.success
+    ) {
       return res.status(400).json({
         success: false,
         message:
-          "Invalid or missing store ID (query ?id=...) or product ID (param)",
+          "Invalid or missing query parameters (id, category_id) or product ID (param)",
       });
     }
 
@@ -298,24 +304,13 @@ const uploadProductImagesToCloudinary = async (
     }
 
     const storeId = Number(req.query.id);
-    let categoryId = Number(req.query.category_id || req.body?.category_id);
+    const categoryId = Number(req.query.category_id);
 
     const files = Array.isArray(req.files)
       ? req.files
       : Object.values(req.files ?? {}).flat();
 
     if (!files.length) return next();
-
-    // If updating a product and category_id isn't in query/body, find it from the product
-    if (!categoryId && req.params.product_id) {
-      const existingProduct = await prisma.product.findUnique({
-        where: { id: Number(req.params.product_id) },
-        select: { category_id: true },
-      });
-      if (existingProduct) {
-        categoryId = existingProduct.category_id;
-      }
-    }
 
     if (!storeId || !categoryId) {
       return res.status(400).json({
@@ -421,9 +416,70 @@ const cleanupProductImages = async (req: Request) => {
   }
 };
 
+const validateGetProductsQuery = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const parseResult = paginationSchema
+    .merge(productFiltersSchema)
+    .safeParse(req.query);
+
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid query parameters",
+      errors: z.treeifyError(parseResult.error),
+    });
+  }
+
+  res.locals.productQuery = parseResult.data;
+  next();
+};
+
+const validateGetStoreProductsQuery = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const schema = paginationSchema.merge(productFiltersSchema).extend({
+    store_id: z.coerce.number().int().positive(),
+  });
+
+  const parseResult = schema.safeParse({
+    ...req.query,
+    store_id: req.params.store_id,
+  });
+
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid parameters",
+      errors: z.treeifyError(parseResult.error),
+    });
+  }
+
+  res.locals.storeProductQuery = parseResult.data;
+  next();
+};
+
+const requireStoreViewIfNotActive = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  if (res.locals.storeProductQuery?.status !== "active") {
+    return requireStorePermission("VIEW_STORE")(req, res, next);
+  }
+  return next();
+};
+
 export {
   validateProductCreateInput,
   validateProductUpdateInput,
+  validateGetProductsQuery,
+  validateGetStoreProductsQuery,
+  requireStoreViewIfNotActive,
   uploadProductImagesToCloudinary,
   cleanupProductImages,
 };

@@ -1,9 +1,8 @@
 import * as z from "zod";
-import type { JwtPayload } from "jsonwebtoken";
 import { prisma } from "../../lib/prisma.js";
 import { redis } from "../../lib/redis.js";
 import { convertFromMinorUnit } from "../types/index.js";
-import { ROLE_PERMISSIONS, type StorePermission } from "../types/permission.js";
+import { invalidateCartCache } from "./index.js";
 
 // ─── Schemas ────────────────────────────────────────────────────────────────
 
@@ -33,53 +32,6 @@ export const productQuerySchema = paginationSchema.merge(productFiltersSchema);
 export type ProductQueryInput = z.infer<typeof productQuerySchema>;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/**
- * Checks if the caller is an authorized member of the store with permission
- * to view store management data (e.g. inactive or archived products).
- */
-export async function verifyStoreMemberAccess(
-  user: JwtPayload | undefined,
-  storeId: number,
-  requiredPermission: StorePermission = "VIEW_STORE",
-): Promise<{ authorized: boolean; statusCode?: number; message?: string }> {
-  if (!user || !user.sub) {
-    return {
-      authorized: false,
-      statusCode: 401,
-      message: "Authentication required to view inactive or archived products",
-    };
-  }
-
-  const membership = await prisma.storeMembership.findFirst({
-    where: {
-      store_id: storeId,
-      user_id: Number(user.sub),
-    },
-  });
-
-  if (!membership) {
-    return {
-      authorized: false,
-      statusCode: 403,
-      message: "You are not a member of this store",
-    };
-  }
-
-  const permissions = ROLE_PERMISSIONS[membership.role] ?? [];
-  if (
-    !permissions.includes(requiredPermission) &&
-    !permissions.includes("MANAGE_PRODUCTS")
-  ) {
-    return {
-      authorized: false,
-      statusCode: 403,
-      message: "You don't have permission to view store management data",
-    };
-  }
-
-  return { authorized: true };
-}
 
 /**
  * Converts BigInt price amounts to human-readable decimal strings
@@ -177,4 +129,25 @@ export async function invalidateProductsCache(storeId?: number): Promise<void> {
   } catch (error) {
     console.error("Failed to invalidate products cache:", error);
   }
+}
+
+/**
+ * Finds all carts containing the given product and invalidates their Redis caches.
+ */
+export async function invalidateAffectedCartsForProduct(
+  productId: number,
+): Promise<void> {
+  const affectedCarts = await prisma.cartItem.findMany({
+    where: { product_id: productId },
+    select: {
+      cart: {
+        select: {
+          user_id: true,
+          guest_id: true,
+        },
+      },
+    },
+  });
+
+  await invalidateCartCache(affectedCarts);
 }

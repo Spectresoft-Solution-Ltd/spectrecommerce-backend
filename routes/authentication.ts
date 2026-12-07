@@ -10,6 +10,7 @@ import PasswordHasher from "argon2";
 import { prisma } from "../lib/prisma.js";
 import { generateCsrfToken } from "../lib/doublecsrf.js";
 import { redis } from "../lib/redis.js";
+import { mergeGuestCart } from "../services/cartmerge.js";
 
 const router = Router();
 
@@ -34,7 +35,7 @@ router.post(
           .status(409)
           .json({ success: false, message: "Account already exists" });
 
-      await prisma.user.create({
+      const user = await prisma.user.create({
         data: {
           first_name: firstName,
           last_name: lastName,
@@ -44,6 +45,8 @@ router.post(
           role: req.path.includes("admin") ? "MERCHANT" : "USER",
         },
       });
+
+      mergeGuestCart(req.cookies.guest_id, Number(user.id));
 
       return res.status(201).json({ message: "user creation successful" });
     } catch (err) {
@@ -103,6 +106,8 @@ router.post(
         maxAge: 60 * 60 * 1000,
         path: "/",
       });
+
+      mergeGuestCart(req.cookies.guest_id, Number(user.id));
 
       return res.status(200).json({
         message: "Authentication successful",

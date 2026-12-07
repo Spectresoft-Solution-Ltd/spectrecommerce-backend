@@ -1,10 +1,15 @@
 import { Router, type Request, type Response } from "express";
-import * as z from "zod";
-import { authenticateAndVerifyCsrf, optionalAuth } from "../middleware/auth.js";
+import {
+  authenticateAndVerifyCsrf,
+  optionalAuthenticate,
+} from "../middleware/auth.js";
 import { requireStorePermission } from "../middleware/store.js";
 import {
   cleanupProductImages,
+  requireStoreViewIfNotActive,
   uploadProductImagesToCloudinary,
+  validateGetProductsQuery,
+  validateGetStoreProductsQuery,
   validateProductCreateInput,
   validateProductUpdateInput,
 } from "../middleware/products.js";
@@ -18,12 +23,12 @@ import {
   buildOrderBy,
   getAllProductsCacheKey,
   getStoreProductsCacheKey,
+  invalidateAffectedCartsForProduct,
   invalidateProductsCache,
-  paginationSchema,
-  productFiltersSchema,
   serializeProduct,
-  verifyStoreMemberAccess,
+  type ProductQueryInput,
 } from "../utils/functions/products.js";
+
 import type {
   ProductWhereInput,
   ProductUncheckedUpdateInput,
@@ -191,140 +196,118 @@ router.post(
 );
 
 // GET /products — All active products with pagination, filtering and sorting
-router.get("/products", async (req: Request, res: Response) => {
-  try {
-    const parseResult = paginationSchema
-      .merge(productFiltersSchema)
-      .safeParse(req.query);
+router.get(
+  "/products",
+  validateGetProductsQuery,
+  async (req: Request, res: Response) => {
+    try {
+      const { page, limit, search, category_id, sort } = res.locals
+        .productQuery as ProductQueryInput;
+      const skip = (page - 1) * limit;
+      const isPriceSort = sort === "price_asc" || sort === "price_desc";
 
-    if (!parseResult.success) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid query parameters",
-        errors: z.treeifyError(parseResult.error),
+      const cacheKey = getAllProductsCacheKey({
+        page,
+        limit,
+        search,
+        category_id,
+        sort,
       });
-    }
 
-    const { page, limit, search, category_id, sort } = parseResult.data;
-    const skip = (page - 1) * limit;
-    const isPriceSort = sort === "price_asc" || sort === "price_desc";
+      const cachedData = await redis.get(cacheKey);
+      if (cachedData) {
+        const parsed = JSON.parse(cachedData);
+        return res.status(200).json({
+          success: true,
+          message: "Products fetched successfully",
+          data: parsed.data,
+          pagination: parsed.pagination,
+        });
+      }
 
-    const cacheKey = getAllProductsCacheKey({
-      page,
-      limit,
-      search,
-      category_id,
-      sort,
-    });
+      const where: ProductWhereInput = {
+        is_active: true,
+        ...(category_id && { category_id }),
+        ...(search && { name: { contains: search, mode: "insensitive" } }),
+      };
 
-    const cachedData = await redis.get(cacheKey);
-    if (cachedData) {
-      const parsed = JSON.parse(cachedData);
+      let products: ProductWithRelations[];
+      const total = await prisma.product.count({ where });
+
+      if (isPriceSort) {
+        const priceDirection = sort === "price_asc" ? "asc" : "desc";
+        const priceRows = await prisma.productPrice.findMany({
+          where: { product: where },
+          orderBy: { amount: priceDirection },
+          skip,
+          take: limit,
+          select: { product_id: true },
+        });
+
+        const orderedIds = priceRows.map((r) => r.product_id);
+        const fetched = await prisma.product.findMany({
+          where: { id: { in: orderedIds } },
+          include: { category: true, productImages: true, prices: true },
+        });
+        const map = new Map(fetched.map((p) => [p.id, p]));
+        products = orderedIds
+          .map((id) => map.get(id))
+          .filter((p): p is ProductWithRelations => p !== undefined);
+      } else {
+        products = await prisma.product.findMany({
+          where,
+          skip,
+          take: limit,
+          orderBy: buildOrderBy(sort),
+          include: { category: true, productImages: true, prices: true },
+        });
+      }
+
+      const totalPages = Math.ceil(total / limit);
+
+      const responsePayload = {
+        data: products.map(serializeProduct),
+        pagination: {
+          total_items: total,
+          total_pages: totalPages,
+          current_page: page,
+          limit,
+          has_next_page: page < totalPages,
+          has_prev_page: page > 1,
+        },
+      };
+
+      await redis.set(
+        cacheKey,
+        JSON.stringify(responsePayload),
+        "EX",
+        PRODUCTS_CACHE_TTL,
+      );
+
       return res.status(200).json({
         success: true,
         message: "Products fetched successfully",
-        data: parsed.data,
-        pagination: parsed.pagination,
+        ...responsePayload,
       });
+    } catch (error) {
+      console.error("Problem fetching products:", error);
+      return res
+        .status(500)
+        .json({ success: false, message: "Error fetching products" });
     }
-
-    const where: ProductWhereInput = {
-      is_active: true,
-      ...(category_id && { category_id }),
-      ...(search && { name: { contains: search, mode: "insensitive" } }),
-    };
-
-    let products: ProductWithRelations[];
-    const total = await prisma.product.count({ where });
-
-    if (isPriceSort) {
-      const priceDirection = sort === "price_asc" ? "asc" : "desc";
-      const priceRows = await prisma.productPrice.findMany({
-        where: { product: where },
-        orderBy: { amount: priceDirection },
-        skip,
-        take: limit,
-        select: { product_id: true },
-      });
-
-      const orderedIds = priceRows.map((r) => r.product_id);
-      const fetched = await prisma.product.findMany({
-        where: { id: { in: orderedIds } },
-        include: { category: true, productImages: true, prices: true },
-      });
-      const map = new Map(fetched.map((p) => [p.id, p]));
-      products = orderedIds
-        .map((id) => map.get(id))
-        .filter((p): p is ProductWithRelations => p !== undefined);
-    } else {
-      products = await prisma.product.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: buildOrderBy(sort),
-        include: { category: true, productImages: true, prices: true },
-      });
-    }
-
-    const totalPages = Math.ceil(total / limit);
-
-    const responsePayload = {
-      data: products.map(serializeProduct),
-      pagination: {
-        total_items: total,
-        total_pages: totalPages,
-        current_page: page,
-        limit,
-        has_next_page: page < totalPages,
-        has_prev_page: page > 1,
-      },
-    };
-
-    await redis.set(
-      cacheKey,
-      JSON.stringify(responsePayload),
-      "EX",
-      PRODUCTS_CACHE_TTL,
-    );
-
-    return res.status(200).json({
-      success: true,
-      message: "Products fetched successfully",
-      ...responsePayload,
-    });
-  } catch (error) {
-    console.error("Problem fetching products:", error);
-    return res
-      .status(500)
-      .json({ success: false, message: "Error fetching products" });
-  }
-});
+  },
+);
 
 // GET /products/:store_id — Active products for a store with pagination, filtering and sorting
 router.get(
   "/products/:store_id",
-  optionalAuth,
-  async (req: Request, res: Response) => {
+  optionalAuthenticate,
+  validateGetStoreProductsQuery,
+  requireStoreViewIfNotActive,
+  async (_req: Request, res: Response) => {
     try {
-      const schema = paginationSchema.merge(productFiltersSchema).extend({
-        store_id: z.coerce.number().int().positive(),
-      });
-
-      const parseResult = schema.safeParse({
-        ...req.query,
-        store_id: req.params.store_id,
-      });
-
-      if (!parseResult.success) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid parameters",
-          errors: z.treeifyError(parseResult.error),
-        });
-      }
-
-      const { store_id, page, limit, search, category_id, sort, status } =
-        parseResult.data;
+      const { store_id, page, limit, search, category_id, sort, status } = res
+        .locals.storeProductQuery as ProductQueryInput & { store_id: number };
       const skip = (page - 1) * limit;
       const isPriceSort = sort === "price_asc" || sort === "price_desc";
 
@@ -334,17 +317,6 @@ router.get(
         return res
           .status(404)
           .json({ success: false, message: "Store not found" });
-      }
-
-      // Only authorized store members can retrieve inactive or all products
-      if (status !== "active") {
-        const auth = await verifyStoreMemberAccess(req.user, store_id);
-        if (!auth.authorized) {
-          return res.status(auth.statusCode ?? 403).json({
-            success: false,
-            message: auth.message,
-          });
-        }
       }
 
       const cacheKey = getStoreProductsCacheKey({
@@ -515,11 +487,9 @@ router.patch(
       }
 
       // Check category existence if category_id is being updated
-      const categoryIdToUse =
-        req.body.category_id ??
-        (req.query.category_id ? Number(req.query.category_id) : undefined);
+      const categoryIdToUse = Number(req.query.category_id);
 
-      if (categoryIdToUse && categoryIdToUse !== existingProduct.category_id) {
+      if (categoryIdToUse !== existingProduct.category_id) {
         const category = await prisma.category.findFirst({
           where: {
             id: categoryIdToUse,
@@ -600,8 +570,11 @@ router.patch(
         });
       });
 
-      // Invalidate Redis cache for this store and general product listings
-      await invalidateProductsCache(storeId);
+      // Invalidate Redis cache for this store, general product listings, and affected carts
+      await Promise.all([
+        invalidateProductsCache(storeId),
+        invalidateAffectedCartsForProduct(productId),
+      ]);
 
       return res.status(200).json({
         success: true,
@@ -614,6 +587,80 @@ router.patch(
       return res.status(500).json({
         success: false,
         message: "Error updating product",
+      });
+    }
+  },
+);
+
+// deactivate product endpoint
+router.delete(
+  "/products/:product_id",
+  authenticateAndVerifyCsrf,
+  requireStorePermission("MANAGE_PRODUCTS"),
+  async (req: Request, res: Response) => {
+    try {
+      const storeId = Number(req.query.store_id);
+      const productId = Number(req.params.product_id);
+
+      if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid product ID",
+        });
+      }
+
+      const existingProduct = await prisma.product.findFirst({
+        where: {
+          id: productId,
+          store_id: storeId,
+        },
+        include: {
+          category: true,
+          productImages: true,
+          prices: true,
+        },
+      });
+
+      if (!existingProduct) {
+        return res.status(404).json({
+          success: false,
+          message: "Product not found in this store",
+        });
+      }
+
+      if (!existingProduct.is_active) {
+        return res.status(200).json({
+          success: true,
+          message: "Product is already deactivated",
+          data: serializeProduct(existingProduct),
+        });
+      }
+
+      const deactivatedProduct = await prisma.product.update({
+        where: { id: productId },
+        data: { is_active: false },
+        include: {
+          category: true,
+          productImages: true,
+          prices: true,
+        },
+      });
+
+      await Promise.all([
+        invalidateProductsCache(storeId),
+        invalidateAffectedCartsForProduct(productId),
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        message: "Product deactivated successfully",
+        data: serializeProduct(deactivatedProduct),
+      });
+    } catch (err) {
+      console.error("Problem deactivating product:", err);
+      return res.status(500).json({
+        success: false,
+        message: "Error deactivating product",
       });
     }
   },

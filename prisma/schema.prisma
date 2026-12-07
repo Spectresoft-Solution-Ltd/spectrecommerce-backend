@@ -49,8 +49,10 @@ model Profile {
 
 model Cart {
   id         Int        @id @default(autoincrement())
-  user_id    Int
-  user       User       @relation(fields: [user_id], references: [id])
+  user_id    Int?
+  user       User?      @relation(fields: [user_id], references: [id])
+  guest_id   String?
+  ip_address String?
   store_id   Int
   store      Store      @relation(fields: [store_id], references: [id])
   created_at DateTime   @default(now())
@@ -58,6 +60,8 @@ model Cart {
   cartItems  CartItem[]
 
   @@unique([store_id, user_id])
+  @@unique([store_id, guest_id])
+  @@index([guest_id])
 }
 
 model CartItem {
@@ -99,6 +103,7 @@ model Product {
   is_active      Boolean
   created_at     DateTime        @default(now())
   updated_at     DateTime        @updatedAt
+  deleted_at     DateTime?
   productImages  ProductImages[]
   cartItems      CartItem[]
   orderItems     OrderItems[]
