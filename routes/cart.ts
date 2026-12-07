@@ -336,4 +336,67 @@ router.delete(
   },
 );
 
+router.delete(
+  "/cart",
+  optionalAuthenticate,
+  ensureGuestId,
+  async (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+      const guest = req.cookies.guest_id;
+
+      const cacheKey = user ? `cart:user:${user.sub}` : `cart:guest:${guest}`;
+
+      const where = user ? { user_id: Number(user.sub) } : { guest_id: guest };
+
+      const carts = await prisma.cart.findMany({
+        where,
+        select: { id: true },
+      });
+
+      if (carts.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Cart is already empty",
+        });
+      }
+
+      const cartIds = carts.map((cart) => cart.id);
+
+      await prisma.$transaction(async (tx) => {
+        await tx.cartItem.deleteMany({
+          where: {
+            cart_id: { in: cartIds },
+          },
+        });
+
+        await tx.cart.deleteMany({
+          where: {
+            id: { in: cartIds },
+          },
+        });
+      });
+
+      try {
+        await redis.del(cacheKey);
+      } catch (redisError) {
+        console.error("Failed to invalidate cart cache:", redisError);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Cart cleared successfully",
+        deleted_carts: carts.length,
+      });
+    } catch (err) {
+      console.error("Failed to clear cart:", err);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to clear cart",
+      });
+    }
+  },
+);
+
 export default router;
