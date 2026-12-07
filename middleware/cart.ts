@@ -17,9 +17,11 @@ const validateCartInputs = async (
     const result = inputSchema.safeParse(req.body);
 
     if (!result.success)
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid or missing request body!" });
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or missing request body!",
+        errors: z.treeifyError(result.error),
+      });
 
     req.body = result.data;
 
@@ -45,9 +47,11 @@ const validateCartQuery = async (
 
     const result = querySchema.safeParse(req.params);
     if (!result.success)
-      return res
-        .status(400)
-        .json({ success: false, message: "invalid or missing path param" });
+      return res.status(400).json({
+        success: false,
+        message: "invalid or missing path param",
+        errors: z.treeifyError(result.error),
+      });
 
     next();
   } catch (err) {
