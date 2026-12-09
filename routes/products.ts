@@ -196,107 +196,103 @@ router.post(
 );
 
 // GET /products — All active products with pagination, filtering and sorting
-router.get(
-  "/products",
-  validateGetProductsQuery,
-  async (req: Request, res: Response) => {
-    try {
-      const { page, limit, search, category_id, sort } = res.locals
-        .productQuery as ProductQueryInput;
-      const skip = (page - 1) * limit;
-      const isPriceSort = sort === "price_asc" || sort === "price_desc";
+router.get("/products", validateGetProductsQuery, async (_, res: Response) => {
+  try {
+    const { page, limit, search, category_id, sort } = res.locals
+      .productQuery as ProductQueryInput;
+    const skip = (page - 1) * limit;
+    const isPriceSort = sort === "price_asc" || sort === "price_desc";
 
-      const cacheKey = getAllProductsCacheKey({
-        page,
-        limit,
-        search,
-        category_id,
-        sort,
-      });
+    const cacheKey = getAllProductsCacheKey({
+      page,
+      limit,
+      search,
+      category_id,
+      sort,
+    });
 
-      const cachedData = await redis.get(cacheKey);
-      if (cachedData) {
-        const parsed = JSON.parse(cachedData);
-        return res.status(200).json({
-          success: true,
-          message: "Products fetched successfully",
-          data: parsed.data,
-          pagination: parsed.pagination,
-        });
-      }
-
-      const where: ProductWhereInput = {
-        is_active: true,
-        ...(category_id && { category_id }),
-        ...(search && { name: { contains: search, mode: "insensitive" } }),
-      };
-
-      let products: ProductWithRelations[];
-      const total = await prisma.product.count({ where });
-
-      if (isPriceSort) {
-        const priceDirection = sort === "price_asc" ? "asc" : "desc";
-        const priceRows = await prisma.productPrice.findMany({
-          where: { product: where },
-          orderBy: { amount: priceDirection },
-          skip,
-          take: limit,
-          select: { product_id: true },
-        });
-
-        const orderedIds = priceRows.map((r) => r.product_id);
-        const fetched = await prisma.product.findMany({
-          where: { id: { in: orderedIds } },
-          include: { category: true, productImages: true, prices: true },
-        });
-        const map = new Map(fetched.map((p) => [p.id, p]));
-        products = orderedIds
-          .map((id) => map.get(id))
-          .filter((p): p is ProductWithRelations => p !== undefined);
-      } else {
-        products = await prisma.product.findMany({
-          where,
-          skip,
-          take: limit,
-          orderBy: buildOrderBy(sort),
-          include: { category: true, productImages: true, prices: true },
-        });
-      }
-
-      const totalPages = Math.ceil(total / limit);
-
-      const responsePayload = {
-        data: products.map(serializeProduct),
-        pagination: {
-          total_items: total,
-          total_pages: totalPages,
-          current_page: page,
-          limit,
-          has_next_page: page < totalPages,
-          has_prev_page: page > 1,
-        },
-      };
-
-      await redis.set(
-        cacheKey,
-        JSON.stringify(responsePayload),
-        "EX",
-        PRODUCTS_CACHE_TTL,
-      );
-
+    const cachedData = await redis.get(cacheKey);
+    if (cachedData) {
+      const parsed = JSON.parse(cachedData);
       return res.status(200).json({
         success: true,
         message: "Products fetched successfully",
-        ...responsePayload,
+        data: parsed.data,
+        pagination: parsed.pagination,
       });
-    } catch (error) {
-      console.error("Problem fetching products:", error);
-      return res
-        .status(500)
-        .json({ success: false, message: "Error fetching products" });
     }
-  },
-);
+
+    const where: ProductWhereInput = {
+      is_active: true,
+      ...(category_id && { category_id }),
+      ...(search && { name: { contains: search, mode: "insensitive" } }),
+    };
+
+    let products: ProductWithRelations[];
+    const total = await prisma.product.count({ where });
+
+    if (isPriceSort) {
+      const priceDirection = sort === "price_asc" ? "asc" : "desc";
+      const priceRows = await prisma.productPrice.findMany({
+        where: { product: where },
+        orderBy: { amount: priceDirection },
+        skip,
+        take: limit,
+        select: { product_id: true },
+      });
+
+      const orderedIds = priceRows.map((r) => r.product_id);
+      const fetched = await prisma.product.findMany({
+        where: { id: { in: orderedIds } },
+        include: { category: true, productImages: true, prices: true },
+      });
+      const map = new Map(fetched.map((p) => [p.id, p]));
+      products = orderedIds
+        .map((id) => map.get(id))
+        .filter((p): p is ProductWithRelations => p !== undefined);
+    } else {
+      products = await prisma.product.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: buildOrderBy(sort),
+        include: { category: true, productImages: true, prices: true },
+      });
+    }
+
+    const totalPages = Math.ceil(total / limit);
+
+    const responsePayload = {
+      data: products.map(serializeProduct),
+      pagination: {
+        total_items: total,
+        total_pages: totalPages,
+        current_page: page,
+        limit,
+        has_next_page: page < totalPages,
+        has_prev_page: page > 1,
+      },
+    };
+
+    await redis.set(
+      cacheKey,
+      JSON.stringify(responsePayload),
+      "EX",
+      PRODUCTS_CACHE_TTL,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Products fetched successfully",
+      ...responsePayload,
+    });
+  } catch (error) {
+    console.error("Problem fetching products:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Error fetching products" });
+  }
+});
 
 // GET /products/:store_id — Active products for a store with pagination, filtering and sorting
 router.get(
@@ -418,7 +414,7 @@ router.get(
 
 // update product route
 router.patch(
-  "/products/:product_id",
+  "/products/:product_id/:store_id",
   authenticateAndVerifyCsrf,
   requireStorePermission("MANAGE_PRODUCTS"),
   upload.fields([{ name: "product_images", maxCount: 5 }]),
@@ -426,7 +422,7 @@ router.patch(
   uploadProductImagesToCloudinary,
   async (req: Request, res: Response) => {
     try {
-      const storeId = Number(req.query.id);
+      const storeId = Number(req.params.store_id);
       const productId = Number(req.params.product_id);
 
       const existingProduct = await prisma.product.findFirst({
@@ -507,7 +503,7 @@ router.patch(
       }
 
       // Update in transaction: images, prices, scalar fields
-      const updatedProduct = await prisma.$transaction(async (tx) => {
+      await prisma.$transaction(async (tx) => {
         // 1. Delete requested images if specified
         if (req.body.delete_image_ids?.length) {
           await tx.productImages.deleteMany({
@@ -579,7 +575,6 @@ router.patch(
       return res.status(200).json({
         success: true,
         message: "Product updated successfully",
-        data: serializeProduct(updatedProduct),
       });
     } catch (err) {
       await cleanupProductImages(req);
@@ -593,13 +588,13 @@ router.patch(
 );
 
 // deactivate product endpoint
-router.delete(
-  "/products/:product_id/archive",
+router.patch(
+  "/products/:product_id/:store_id/archive",
   authenticateAndVerifyCsrf,
   requireStorePermission("MANAGE_PRODUCTS"),
   async (req: Request, res: Response) => {
     try {
-      const storeId = Number(req.query.store_id);
+      const storeId = Number(req.params.store_id);
       const productId = Number(req.params.product_id);
 
       if (!Number.isInteger(productId) || productId <= 0) {
@@ -636,7 +631,7 @@ router.delete(
         });
       }
 
-      const deactivatedProduct = await prisma.product.update({
+      await prisma.product.update({
         where: { id: productId },
         data: { is_active: false },
         include: {
@@ -654,7 +649,6 @@ router.delete(
       return res.status(200).json({
         success: true,
         message: "Product deactivated successfully",
-        data: serializeProduct(deactivatedProduct),
       });
     } catch (err) {
       console.error("Problem deactivating product:", err);
@@ -667,13 +661,13 @@ router.delete(
 );
 
 // unarchive product endpoint
-router.post(
-  "/products/:product_id/unarchive",
+router.patch(
+  "/products/:product_id/:store_id/unarchive",
   authenticateAndVerifyCsrf,
   requireStorePermission("MANAGE_PRODUCTS"),
   async (req: Request, res: Response) => {
     try {
-      const storeId = Number(req.query.store_id);
+      const storeId = Number(req.params.store_id);
       const productId = Number(req.params.product_id);
 
       if (!Number.isInteger(productId) || productId <= 0) {
@@ -706,11 +700,10 @@ router.post(
         return res.status(200).json({
           success: true,
           message: "Product is already active",
-          data: serializeProduct(existingProduct),
         });
       }
 
-      const unarchivedProduct = await prisma.product.update({
+      await prisma.product.update({
         where: { id: productId },
         data: { is_active: true },
         include: {
@@ -728,13 +721,72 @@ router.post(
       return res.status(200).json({
         success: true,
         message: "Product unarchived successfully",
-        data: serializeProduct(unarchivedProduct),
       });
     } catch (err) {
       console.error("Problem unarchiving product:", err);
       return res.status(500).json({
         success: false,
         message: "Error unarchiving product",
+      });
+    }
+  },
+);
+
+router.delete(
+  "/products/:product_id/:store_id",
+  authenticateAndVerifyCsrf,
+  requireStorePermission("MANAGE_PRODUCTS"),
+  async (req: Request, res: Response) => {
+    try {
+      const storeId = Number(req.params.store_id);
+      const productId = Number(req.params.product_id);
+
+      if (
+        !Number.isInteger(storeId) ||
+        storeId <= 0 ||
+        !Number.isInteger(productId) ||
+        productId <= 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid store or product ID",
+        });
+      }
+
+      const deletedProduct = await prisma.product.updateMany({
+        where: {
+          id: productId,
+          store_id: storeId,
+          deleted_at: null,
+        },
+        data: {
+          is_active: false,
+          deleted_at: new Date(),
+        },
+      });
+
+      if (deletedProduct.count === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Product not found or already deleted",
+        });
+      }
+
+      await Promise.all([
+        invalidateProductsCache(storeId),
+        invalidateAffectedCartsForProduct(productId),
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        message: "Product deleted successfully",
+      });
+    } catch (err) {
+      console.error("Failed to delete product:", err);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to delete selected product",
       });
     }
   },
