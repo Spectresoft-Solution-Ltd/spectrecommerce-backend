@@ -5,6 +5,11 @@ import { UploadApiResponse } from "cloudinary";
 import sharp from "sharp";
 import { cloudinary } from "../lib/cloudinanry.js";
 import { uploadToCloudinary } from "../utils/functions/index.js";
+import {
+  paginationSchema,
+  productFiltersSchema,
+} from "../utils/functions/products.js";
+import { requireStorePermission } from "./store.js";
 import type { Currency } from "../generated/prisma/enums.js";
 
 const parsePrices = (value: unknown) => {
@@ -146,6 +151,143 @@ const validateProductCreateInput = async (
   }
 };
 
+const validateProductUpdateInput = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const inputSchema = z.object({
+      name: z.string().trim().min(1, "Product name cannot be empty").optional(),
+
+      slug: z.string().trim().min(1, "Product slug cannot be empty").optional(),
+
+      description: z
+        .string()
+        .trim()
+        .min(1, "Product description cannot be empty")
+        .optional(),
+
+      sku: z.preprocess(
+        (value) => (value === "" ? null : value),
+        z.string().trim().nullable().optional(),
+      ),
+
+      is_active: z.preprocess((value) => {
+        if (value === "true") return true;
+        if (value === "false") return false;
+        return value;
+      }, z.boolean().optional()),
+
+      stock_quantity: z.preprocess(
+        (value) =>
+          typeof value === "string" && value.trim() !== ""
+            ? Number(value)
+            : value,
+        z.number().int().min(0).optional(),
+      ),
+
+      prices: z.preprocess(
+        parsePrices,
+        z
+          .array(
+            z.object({
+              currency: z
+                .enum(["NAIRA", "DOLLAR"])
+                .transform((value) => value as Currency),
+
+              amount: priceAmountSchema,
+            }),
+          )
+          .min(1, "At least one price is required if updating prices")
+          .refine(
+            (items) =>
+              new Set(items.map((item) => item.currency)).size === items.length,
+            "Duplicate currencies are not allowed",
+          )
+          .optional(),
+      ),
+
+      delete_image_ids: z.preprocess((value) => {
+        if (typeof value === "string") {
+          try {
+            const parsed = JSON.parse(value);
+            return Array.isArray(parsed) ? parsed : [Number(parsed)];
+          } catch {
+            return value
+              .split(",")
+              .map((v) => Number(v.trim()))
+              .filter(Boolean);
+          }
+        }
+        return value;
+      }, z.array(z.number().int().positive()).optional()),
+    });
+
+    const result = inputSchema.safeParse(req.body);
+
+    const storeIdParam = z.coerce
+      .number()
+      .int()
+      .positive()
+      .safeParse(req.query.id);
+
+    const categoryIdParam = z.coerce
+      .number()
+      .int()
+      .positive()
+      .safeParse(req.query.category_id);
+
+    const productIdParam = z.coerce
+      .number()
+      .int()
+      .positive()
+      .safeParse(req.params.product_id);
+
+    if (!result.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request body",
+        errors: z.treeifyError(result.error),
+      });
+    }
+
+    if (
+      !storeIdParam.success ||
+      !categoryIdParam.success ||
+      !productIdParam.success
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Invalid or missing query parameters (id, category_id) or product ID (param)",
+      });
+    }
+
+    const files = Array.isArray(req.files)
+      ? req.files
+      : (req.files?.product_images ?? []);
+
+    if (files.length > 5) {
+      return res.status(400).json({
+        success: false,
+        message: "Maximum of 5 product images allowed",
+      });
+    }
+
+    req.body = result.data;
+
+    next();
+  } catch (err) {
+    console.error("Problem validating product update input:", err);
+
+    return res.status(500).json({
+      success: false,
+      message: "Problem validating product update inputs",
+    });
+  }
+};
+
 const uploadProductImagesToCloudinary = async (
   req: CloudinaryRequest,
   res: Response,
@@ -173,7 +315,7 @@ const uploadProductImagesToCloudinary = async (
     if (!storeId || !categoryId) {
       return res.status(400).json({
         success: false,
-        message: "Store ID and product ID are required",
+        message: "Store ID and category ID are required",
       });
     }
 
@@ -274,8 +416,70 @@ const cleanupProductImages = async (req: Request) => {
   }
 };
 
+const validateGetProductsQuery = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const parseResult = paginationSchema
+    .merge(productFiltersSchema)
+    .safeParse(req.query);
+
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid query parameters",
+      errors: z.treeifyError(parseResult.error),
+    });
+  }
+
+  res.locals.productQuery = parseResult.data;
+  next();
+};
+
+const validateGetStoreProductsQuery = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const schema = paginationSchema.merge(productFiltersSchema).extend({
+    store_id: z.coerce.number().int().positive(),
+  });
+
+  const parseResult = schema.safeParse({
+    ...req.query,
+    store_id: req.params.store_id,
+  });
+
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid parameters",
+      errors: z.treeifyError(parseResult.error),
+    });
+  }
+
+  res.locals.storeProductQuery = parseResult.data;
+  next();
+};
+
+const requireStoreViewIfNotActive = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  if (res.locals.storeProductQuery?.status !== "active") {
+    return requireStorePermission("VIEW_STORE")(req, res, next);
+  }
+  return next();
+};
+
 export {
   validateProductCreateInput,
+  validateProductUpdateInput,
+  validateGetProductsQuery,
+  validateGetStoreProductsQuery,
+  requireStoreViewIfNotActive,
   uploadProductImagesToCloudinary,
   cleanupProductImages,
 };
