@@ -137,9 +137,12 @@ model ProductPrice {
 }
 
 model Orders {
-  id               Int             @id @default(autoincrement())
-  user_id          Int?
-  user             User?           @relation(fields: [user_id], references: [id])
+  id        Int     @id @default(autoincrement())
+  user_id   Int?
+  user      User?   @relation(fields: [user_id], references: [id])
+  guest_id  String?
+  public_id String  @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
   store_id         Int
   store            Store           @relation(fields: [store_id], references: [id])
   order_number     String
@@ -158,9 +161,17 @@ model Orders {
   updated_at       DateTime        @updatedAt
   refundRequests   RefundRequest[]
 
+  storeShippingZone   StoreShippingZone? @relation(fields: [storeShippingZoneId, store_id], references: [id, store_id], onDelete: Restrict)
+  storeShippingZoneId Int?
+
+  shipping_state     String?
+  shipping_zone_name String?
+  shipping_area      String?
+
   @@unique([store_id, order_number])
   @@index([store_id, status, created_at])
   @@index([user_id])
+  @@index([guest_id])
 }
 
 model OrderItems {
@@ -258,6 +269,7 @@ model Store {
   cartItems             CartItem[]
   storeAppearance       StoreAppearance?
   refundRequests        RefundRequest[]
+  shippingZones         StoreShippingZone[]
 }
 
 model StoreAppearance {
@@ -328,6 +340,64 @@ model StoreDomain {
   store      Store    @relation(fields: [store_id], references: [id])
   domain     String   @unique
   created_at DateTime @default(now())
+}
+
+model StoreShippingZone {
+  id       Int @id @default(autoincrement())
+  store_id Int
+
+  name  String
+  state String
+
+  is_active Boolean @default(true)
+
+  store Store @relation(fields: [store_id], references: [id], onDelete: Cascade)
+
+  areas  StoreShippingArea[]
+  rates  StoreShippingRate[]
+  orders Orders[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([store_id, state, name])
+  @@unique([id, store_id, state])
+  @@unique([id, store_id])
+  @@index([store_id, state, is_active])
+}
+
+model StoreShippingArea {
+  id               Int    @id @default(autoincrement())
+  shipping_zone_id Int
+  store_id         Int
+  state            String
+
+  name String
+
+  shipping_zone StoreShippingZone @relation(fields: [shipping_zone_id, store_id, state], references: [id, store_id, state], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([store_id, state, name])
+  @@index([shipping_zone_id, store_id, state])
+}
+
+model StoreShippingRate {
+  id               Int @id @default(autoincrement())
+  shipping_zone_id Int
+
+  currency     Currency
+  delivery_fee BigInt
+  is_active    Boolean  @default(true)
+
+  shipping_zone StoreShippingZone @relation(fields: [shipping_zone_id], references: [id], onDelete: Cascade)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([shipping_zone_id, currency])
+  @@index([currency])
 }
 
 model Plan {

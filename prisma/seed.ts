@@ -30,6 +30,7 @@ interface SeedProduct {
   is_active: boolean;
   prices: Partial<Record<CurrencyCode, bigint>>; // kobo / cent
   image: string;
+  deleted_at?: Date | null;
 }
 
 interface SeedStore {
@@ -51,6 +52,21 @@ interface SeedStore {
   paystack: boolean;
   categories: { name: string; slug: string }[];
   products: SeedProduct[];
+  shipping: SeedShippingZone[];
+}
+
+interface SeedShippingZone {
+  name: string;
+  state: string;
+  is_active?: boolean;
+  areas: string[]; // empty = state-wide zone
+  rates: Partial<Record<CurrencyCode, bigint>>; // kobo / cent
+}
+
+interface ZoneRef {
+  id: number;
+  name: string;
+  state: string;
 }
 
 interface ProductRef {
@@ -175,6 +191,33 @@ const stores: SeedStore[] = [
     description: "Phones, laptops and accessories.",
     status: "ACTIVE",
     planCode: "PRO",
+    shipping: [
+      {
+        name: "Lagos Island",
+        state: "Lagos",
+        areas: ["Lekki", "Victoria Island", "Ikoyi"],
+        rates: { NAIRA: 250000n, DOLLAR: 200n },
+      },
+      {
+        name: "Lagos Mainland",
+        state: "Lagos",
+        areas: ["Ikeja", "Yaba", "Surulere"],
+        rates: { NAIRA: 150000n, DOLLAR: 100n },
+      },
+      {
+        name: "Ogun State",
+        state: "Ogun",
+        areas: [],
+        rates: { NAIRA: 400000n, DOLLAR: 300n },
+      }, // state-wide
+      {
+        name: "Abuja (paused)",
+        state: "FCT",
+        is_active: false,
+        areas: ["Wuse", "Garki"],
+        rates: { NAIRA: 600000n },
+      },
+    ],
     members: [
       { username: "merchant", role: "OWNER" },
       { username: "staff", role: "STAFF" },
@@ -241,6 +284,14 @@ const stores: SeedStore[] = [
     planCode: "FREE",
     members: [{ username: "merchant", role: "OWNER" }],
     currencies: ["NAIRA"],
+    shipping: [
+      {
+        name: "Lagos Metro",
+        state: "Lagos",
+        areas: ["Ikeja", "Yaba"],
+        rates: { NAIRA: 200000n },
+      },
+    ],
     domain: null,
     appearance: {
       logo_url: "https://placehold.co/200x200?text=AF",
@@ -294,6 +345,14 @@ const stores: SeedStore[] = [
     },
     paystack: false,
     categories: [{ name: "Fiction", slug: "fiction" }],
+    shipping: [
+      {
+        name: "All Lagos",
+        state: "Lagos",
+        areas: [],
+        rates: { NAIRA: 100000n },
+      },
+    ],
     products: [
       {
         name: "Things Fall Apart",
@@ -314,6 +373,7 @@ async function seedStores(userMap: Record<string, { id: number }>) {
   const storeIds: Record<string, number> = {};
   const providerIds: Record<string, number> = {};
   const products: Record<string, ProductRef> = {}; // key: `${storeSlug}:${productSlug}`
+  const zones: Record<string, ZoneRef> = {}; // key: `${storeSlug}:${zoneName}`
 
   for (const s of stores) {
     const plan = await prisma.plan.findUniqueOrThrow({
@@ -416,6 +476,64 @@ async function seedStores(userMap: Record<string, { id: number }>) {
       categoryIds[c.slug] = category.id;
     }
 
+    for (const z of s.shipping) {
+      const isActive = z.is_active ?? true;
+      const zone = await prisma.storeShippingZone.upsert({
+        where: {
+          store_id_state_name: {
+            store_id: store.id,
+            state: z.state,
+            name: z.name,
+          },
+        },
+        update: { is_active: isActive },
+        create: {
+          store_id: store.id,
+          name: z.name,
+          state: z.state,
+          is_active: isActive,
+        },
+      });
+
+      for (const area of z.areas) {
+        await prisma.storeShippingArea.upsert({
+          where: {
+            store_id_state_name: {
+              store_id: store.id,
+              state: z.state,
+              name: area,
+            },
+          },
+          update: { shipping_zone_id: zone.id },
+          create: {
+            shipping_zone_id: zone.id,
+            store_id: store.id,
+            state: z.state,
+            name: area,
+          },
+        });
+      }
+
+      for (const [currency, delivery_fee] of Object.entries(z.rates) as [
+        CurrencyCode,
+        bigint,
+      ][]) {
+        await prisma.storeShippingRate.upsert({
+          where: {
+            shipping_zone_id_currency: { shipping_zone_id: zone.id, currency },
+          },
+          update: { delivery_fee },
+          create: { shipping_zone_id: zone.id, currency, delivery_fee },
+        });
+      }
+
+      zones[`${s.slug}:${z.name}`] = {
+        id: zone.id,
+        name: z.name,
+        state: z.state,
+      };
+    }
+
     for (const p of s.products) {
       const product = await prisma.product.upsert({
         where: { store_id_slug: { store_id: store.id, slug: p.slug } },
@@ -426,6 +544,7 @@ async function seedStores(userMap: Record<string, { id: number }>) {
           stock_quantity: p.stock_quantity,
           is_active: p.is_active,
           category_id: categoryIds[p.category],
+          deleted_at: p.deleted_at ?? null,
         },
         create: {
           store_id: store.id,
@@ -436,6 +555,7 @@ async function seedStores(userMap: Record<string, { id: number }>) {
           description: p.description,
           stock_quantity: p.stock_quantity,
           is_active: p.is_active,
+          deleted_at: p.deleted_at ?? null,
         },
       });
 
@@ -484,18 +604,23 @@ async function seedStores(userMap: Record<string, { id: number }>) {
     console.log(`Seeded store: ${s.name}`);
   }
 
-  return { storeIds, providerIds, products };
+  return { storeIds, providerIds, products, zones };
 }
 
 // ---------- Cart, orders, payments, webhooks ----------
 
 async function createOrder(args: {
   storeId: number;
-  userId: number;
+  userId?: number; // omit for guest orders
+  guestId?: string;
   email: string;
   orderNumber: string;
   status: OrderStatusCode;
   shippingFee: bigint;
+  shippingName?: string;
+  shippingAddress?: string;
+  zone?: ZoneRef;
+  area?: string;
   items: { ref: ProductRef; quantity: number }[];
 }) {
   const subTotal = args.items.reduce(
@@ -510,20 +635,31 @@ async function createOrder(args: {
         order_number: args.orderNumber,
       },
     },
-    update: { status: args.status },
+    update: {
+      status: args.status,
+      storeShippingZoneId: args.zone?.id,
+      shipping_state: args.zone?.state,
+      shipping_zone_name: args.zone?.name,
+      shipping_area: args.area,
+    },
     create: {
       store_id: args.storeId,
       user_id: args.userId,
+      guest_id: args.guestId,
       order_number: args.orderNumber,
       status: args.status,
       sub_total: subTotal,
       shipping_fee: args.shippingFee,
       total: subTotal + args.shippingFee,
       currency: "NAIRA",
-      shipping_name: "Chidi Okafor",
+      shipping_name: args.shippingName ?? "Chidi Okafor",
       shipping_phone: "+2348012345678",
-      shipping_address: "8 Admiralty Way, Lekki, Lagos",
+      shipping_address: args.shippingAddress ?? "8 Admiralty Way, Lekki, Lagos",
       shipping_mail: args.email,
+      storeShippingZoneId: args.zone?.id,
+      shipping_state: args.zone?.state,
+      shipping_zone_name: args.zone?.name,
+      shipping_area: args.area,
     },
   });
 
@@ -622,6 +758,9 @@ async function seedCartAndOrders(
 
   const phone = catalog.products[`${slug}:spectre-phone-x`];
   const charger = catalog.products[`${slug}:usb-c-fast-charger`];
+  const island = catalog.zones[`${slug}:Lagos Island`];
+  const mainland = catalog.zones[`${slug}:Lagos Mainland`];
+  const GUEST_ID = "seed-guest-0001";
 
   // Cart
   const cart = await prisma.cart.upsert({
@@ -653,6 +792,8 @@ async function seedCartAndOrders(
     orderNumber: "ORD-1001",
     status: "DELIVERED",
     shippingFee: 250000n,
+    zone: island,
+    area: "Lekki",
     items: [
       { ref: phone, quantity: 1 },
       { ref: charger, quantity: 2 },
@@ -882,7 +1023,56 @@ async function seedCartAndOrders(
     delivered[d.n] = { order, payment };
   }
 
-  console.log("Seeded cart, 5 orders, payments and webhook events");
+  const guestCart = await prisma.cart.upsert({
+    where: { store_id_guest_id: { store_id: storeId, guest_id: GUEST_ID } },
+    update: {},
+    create: {
+      store_id: storeId,
+      guest_id: GUEST_ID,
+      ip_address: "seed-ip-hash",
+    },
+  });
+  await prisma.cartItem.upsert({
+    where: {
+      cart_id_product_id: { cart_id: guestCart.id, product_id: charger.id },
+    },
+    update: { quantity: 1 },
+    create: {
+      cart_id: guestCart.id,
+      store_id: storeId,
+      product_id: charger.id,
+      quantity: 1,
+    },
+  });
+
+  const guestOrder = await createOrder({
+    storeId,
+    guestId: GUEST_ID,
+    email: "guest@example.com",
+    shippingName: "Amaka Guest",
+    shippingAddress: "3 Obafemi Awolowo Way, Ikeja, Lagos",
+    orderNumber: "ORD-1010",
+    status: "PENDING",
+    shippingFee: 150000n,
+    zone: mainland,
+    area: "Ikeja",
+    items: [{ ref: charger, quantity: 1 }],
+  });
+  await prisma.payment.upsert({
+    where: { reference: "PAY-SEED-1010" },
+    update: {},
+    create: {
+      order_id: guestOrder.id,
+      store_id: storeId,
+      reference: "PAY-SEED-1010",
+      payment_method: "BANK_TRANSFER",
+      amount: guestOrder.total,
+      currency: "NAIRA",
+      status: "AWAITING_VERIFICATION",
+      submitted_at: new Date(),
+      proof_url: "https://placehold.co/600x800?text=TransferReceipt",
+    },
+  });
 
   const itemFor = (orderId: number, productId: number) =>
     prisma.orderItems.findFirstOrThrow({
@@ -1032,12 +1222,7 @@ async function seedCartAndOrders(
   });
 
   console.log(
-    "Seeded cart, 9 orders, payments, webhook events and 6 refund requests",
-  );
-
-  console.log("Seeded cart, 5 orders, payments and webhook events");
-  console.log(
-    "Seeded cart, 5 orders, payments, webhook events and 3 refund requests",
+    "Seeded carts, 10 orders, payments, webhook events and 6 refund requests",
   );
 }
 
