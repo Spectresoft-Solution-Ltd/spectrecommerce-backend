@@ -594,7 +594,7 @@ router.patch(
 
 // deactivate product endpoint
 router.delete(
-  "/products/:product_id",
+  "/products/:product_id/archive",
   authenticateAndVerifyCsrf,
   requireStorePermission("MANAGE_PRODUCTS"),
   async (req: Request, res: Response) => {
@@ -661,6 +661,80 @@ router.delete(
       return res.status(500).json({
         success: false,
         message: "Error deactivating product",
+      });
+    }
+  },
+);
+
+// unarchive product endpoint
+router.post(
+  "/products/:product_id/unarchive",
+  authenticateAndVerifyCsrf,
+  requireStorePermission("MANAGE_PRODUCTS"),
+  async (req: Request, res: Response) => {
+    try {
+      const storeId = Number(req.query.store_id);
+      const productId = Number(req.params.product_id);
+
+      if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid product ID",
+        });
+      }
+
+      const existingProduct = await prisma.product.findFirst({
+        where: {
+          id: productId,
+          store_id: storeId,
+        },
+        include: {
+          category: true,
+          productImages: true,
+          prices: true,
+        },
+      });
+
+      if (!existingProduct) {
+        return res.status(404).json({
+          success: false,
+          message: "Product not found in this store",
+        });
+      }
+
+      if (existingProduct.is_active) {
+        return res.status(200).json({
+          success: true,
+          message: "Product is already active",
+          data: serializeProduct(existingProduct),
+        });
+      }
+
+      const unarchivedProduct = await prisma.product.update({
+        where: { id: productId },
+        data: { is_active: true },
+        include: {
+          category: true,
+          productImages: true,
+          prices: true,
+        },
+      });
+
+      await Promise.all([
+        invalidateProductsCache(storeId),
+        invalidateAffectedCartsForProduct(productId),
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        message: "Product unarchived successfully",
+        data: serializeProduct(unarchivedProduct),
+      });
+    } catch (err) {
+      console.error("Problem unarchiving product:", err);
+      return res.status(500).json({
+        success: false,
+        message: "Error unarchiving product",
       });
     }
   },
