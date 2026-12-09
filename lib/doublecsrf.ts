@@ -15,7 +15,7 @@ const { doubleCsrfProtection, generateCsrfToken, invalidCsrfTokenError } =
     size: 64,
     ignoredMethods: ["GET", "HEAD", "OPTIONS"],
     getSessionIdentifier: (req) => {
-      return req.user?.sub ?? "";
+      return `${req.user?.sub}:${req.user?.jti}`;
     },
   });
 
