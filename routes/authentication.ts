@@ -11,6 +11,7 @@ import { prisma } from "../lib/prisma.js";
 import { generateCsrfToken } from "../lib/doublecsrf.js";
 import { redis } from "../lib/redis.js";
 import { mergeGuestCart } from "../services/cartmerge.js";
+import { randomUUID } from "node:crypto";
 
 const router = Router();
 
@@ -86,18 +87,21 @@ router.post(
         });
       }
 
+      const sessionId = randomUUID();
+
       const jwtpayload = {
         sub: String(user.id),
         username: user.username,
         email: user.email,
+        jti: sessionId,
       };
 
       const signedToken = Jwt.sign(jwtpayload, jwtSecret, {
         expiresIn: "1h",
       });
 
-      req.user = { sub: String(user.id) };
-      const csrfToken = generateCsrfToken(req, res);
+      req.user = jwtpayload;
+      const csrfToken = generateCsrfToken(req, res, { overwrite: true });
 
       res.cookie("access_token", signedToken, {
         httpOnly: true,
@@ -179,15 +183,20 @@ router.post(
 
       if (!user) return res.status(401).json({ message: "user not found" });
 
+      const sessionId = randomUUID();
+
       const jwtpayload = {
         sub: String(user.id),
         username: user.username,
         email: user.email,
+        jti: sessionId,
       };
 
       const signedToken = Jwt.sign(jwtpayload, jwtSecret, {
         expiresIn: "1h",
       });
+
+      req.user = jwtpayload;
 
       const csrfToken = generateCsrfToken(req, res, { overwrite: true });
 
