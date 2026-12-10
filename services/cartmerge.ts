@@ -53,5 +53,20 @@ export async function mergeGuestCart(guestId: string, userId: number) {
       });
       await tx.cart.delete({ where: { id: guestCart.id } });
     }
+
+    const guestOrders = { guest_id: guestId, user_id: null };
+
+    await tx.orderItems.updateMany({
+      where: { order: guestOrders },
+      data: { userId },
+    });
+    await tx.payment.updateMany({
+      where: { order: guestOrders },
+      data: { userId },
+    });
+    await tx.orders.updateMany({
+      where: guestOrders,
+      data: { user_id: userId, guest_id: null },
+    });
   });
 }
