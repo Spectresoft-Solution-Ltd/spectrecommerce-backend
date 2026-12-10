@@ -90,24 +90,26 @@ model Category {
 }
 
 model Product {
-  id             Int             @id @default(autoincrement())
-  name           String
-  category_id    Int
-  category       Category        @relation(fields: [category_id], references: [id])
-  store_id       Int
-  store          Store           @relation(fields: [store_id], references: [id])
-  slug           String
-  description    String
-  sku            String?
-  stock_quantity Int
-  is_active      Boolean
-  created_at     DateTime        @default(now())
-  updated_at     DateTime        @updatedAt
-  deleted_at     DateTime?
-  productImages  ProductImages[]
-  cartItems      CartItem[]
-  orderItems     OrderItems[]
-  prices         ProductPrice[]
+  id                        Int                        @id @default(autoincrement())
+  name                      String
+  category_id               Int
+  category                  Category                   @relation(fields: [category_id], references: [id])
+  store_id                  Int
+  store                     Store                      @relation(fields: [store_id], references: [id])
+  slug                      String
+  description               String
+  sku                       String?
+  stock_quantity            Int
+  reserved_quantity         Int                        @default(0)
+  is_active                 Boolean
+  created_at                DateTime                   @default(now())
+  updated_at                DateTime                   @updatedAt
+  deleted_at                DateTime?
+  productImages             ProductImages[]
+  cartItems                 CartItem[]
+  orderItems                OrderItems[]
+  prices                    ProductPrice[]
+  inventoryReservationItems InventoryReservationItem[]
 
   @@unique([store_id, slug])
   @@unique([store_id, sku])
@@ -164,9 +166,10 @@ model Orders {
   storeShippingZone   StoreShippingZone? @relation(fields: [storeShippingZoneId, store_id], references: [id, store_id], onDelete: Restrict)
   storeShippingZoneId Int?
 
-  shipping_state     String?
-  shipping_zone_name String?
-  shipping_area      String?
+  shipping_state       String?
+  shipping_zone_name   String?
+  shipping_area        String?
+  inventoryReservation InventoryReservation?
 
   @@unique([store_id, order_number])
   @@index([store_id, status, created_at])
@@ -188,6 +191,41 @@ model OrderItems {
   user                User?               @relation(fields: [userId], references: [id])
   userId              Int?
   refundRequestItems  RefundRequestItem[]
+}
+
+model InventoryReservation {
+  id       Int    @id @default(autoincrement())
+  order_id Int    @unique
+  order    Orders @relation(fields: [order_id], references: [id], onDelete: Restrict)
+
+  status InventoryReservationStatus @default(ACTIVE)
+
+  expires_at   DateTime
+  converted_at DateTime?
+  released_at  DateTime?
+
+  items InventoryReservationItem[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@index([status, expires_at])
+}
+
+model InventoryReservationItem {
+  id             Int                  @id @default(autoincrement())
+  reservation_id Int
+  reservation    InventoryReservation @relation(fields: [reservation_id], references: [id], onDelete: Cascade)
+
+  product_id Int
+  product    Product @relation(fields: [product_id], references: [id], onDelete: Restrict)
+
+  quantity Int
+
+  created_at DateTime @default(now())
+
+  @@unique([reservation_id, product_id])
+  @@index([product_id])
 }
 
 model Payment {
@@ -525,6 +563,13 @@ enum Status {
   SUCCESSFUL
   REFUNDED
   AWAITING_VERIFICATION
+}
+
+enum InventoryReservationStatus {
+  ACTIVE
+  CONVERTED
+  EXPIRED
+  RELEASED
 }
 
 enum OrderStatus {

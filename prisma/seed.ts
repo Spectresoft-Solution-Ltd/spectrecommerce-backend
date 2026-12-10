@@ -20,6 +20,8 @@ type RefundStatusCode =
   | "CANCELLED"
   | "FAILED";
 
+type ReservationStatusCode = "ACTIVE" | "CONVERTED" | "EXPIRED" | "RELEASED";
+
 interface SeedProduct {
   name: string;
   slug: string;
@@ -542,6 +544,7 @@ async function seedStores(userMap: Record<string, { id: number }>) {
           description: p.description,
           sku: p.sku,
           stock_quantity: p.stock_quantity,
+          reserved_quantity: 0,
           is_active: p.is_active,
           category_id: categoryIds[p.category],
           deleted_at: p.deleted_at ?? null,
@@ -684,6 +687,40 @@ async function createOrder(args: {
   }
 
   return order;
+}
+
+async function seedReservation(args: {
+  orderId: number;
+  status: ReservationStatusCode;
+  expiresAt: Date;
+}) {
+  const orderItems = await prisma.orderItems.findMany({
+    where: { order_id: args.orderId, product_id: { not: null } },
+  });
+
+  const now = new Date();
+  const state = {
+    status: args.status,
+    expires_at: args.expiresAt,
+    converted_at: args.status === "CONVERTED" ? now : null,
+    released_at:
+      args.status === "EXPIRED" || args.status === "RELEASED" ? now : null,
+  };
+
+  return prisma.inventoryReservation.upsert({
+    where: { order_id: args.orderId },
+    update: state, // re-running the seed resets each reservation to this state
+    create: {
+      order_id: args.orderId,
+      ...state,
+      items: {
+        create: orderItems.map((i) => ({
+          product_id: i.product_id!,
+          quantity: i.quantity,
+        })),
+      },
+    },
+  });
 }
 
 async function createRefund(args: {
@@ -1074,6 +1111,126 @@ async function seedCartAndOrders(
     },
   });
 
+  // ---------- Inventory reservations ----------
+  // Seeded stock_quantity is treated as on-hand AFTER the seeded conversions,
+  // so CONVERTED reservations don't decrement it again.
+  const HOUR = 60 * 60 * 1000;
+  const t = Date.now();
+
+  // CONVERTED: paid orders, plus the pay-on-delivery order (committed at confirmation)
+  for (const o of [
+    order1,
+    order3,
+    order5,
+    ...Object.values(delivered).map((d) => d.order),
+  ]) {
+    await seedReservation({
+      orderId: o.id,
+      status: "CONVERTED",
+      expiresAt: new Date(t - HOUR),
+    });
+  }
+
+  // RELEASED: ORD-1004 was cancelled before its payment webhook was processed
+  await seedReservation({
+    orderId: order4.id,
+    status: "RELEASED",
+    expiresAt: new Date(t - HOUR),
+  });
+
+  // ACTIVE, live: bank transfers awaiting verification hold stock for a long window
+  await seedReservation({
+    orderId: order2.id,
+    status: "ACTIVE",
+    expiresAt: new Date(t + 24 * HOUR),
+  });
+  await seedReservation({
+    orderId: guestOrder.id,
+    status: "ACTIVE",
+    expiresAt: new Date(t + 24 * HOUR),
+  });
+
+  // ORD-1011: abandoned Paystack checkout. Reservation is still ACTIVE but already
+  // past expires_at, so the expiry job should pick it up and cancel the order.
+  const overdueOrder = await createOrder({
+    storeId,
+    userId: customer.id,
+    email: customer.email,
+    orderNumber: "ORD-1011",
+    status: "PENDING",
+    shippingFee: 250000n,
+    zone: island,
+    area: "Lekki",
+    items: [{ ref: charger, quantity: 2 }],
+  });
+  await prisma.payment.upsert({
+    where: { reference: "PAY-SEED-1011" },
+    update: { status: "PENDING" }, // reset if the expiry job already failed it
+    create: {
+      order_id: overdueOrder.id,
+      store_id: storeId,
+      provider_config_id: providerId,
+      userId: customer.id,
+      reference: "PAY-SEED-1011",
+      payment_method: "PROVIDER",
+      amount: overdueOrder.total,
+      currency: "NAIRA",
+      status: "PENDING",
+    },
+  });
+  await seedReservation({
+    orderId: overdueOrder.id,
+    status: "ACTIVE",
+    expiresAt: new Date(t - 10 * 60_000),
+  });
+
+  // ORD-1012: already expired by the job (order CANCELLED, payment FAILED).
+  // Fire a late charge.success webhook at PAY-SEED-1012 to test the
+  // re-reserve-or-refund path.
+  const expiredOrder = await createOrder({
+    storeId,
+    userId: customer.id,
+    email: customer.email,
+    orderNumber: "ORD-1012",
+    status: "CANCELLED",
+    shippingFee: 150000n,
+    zone: mainland,
+    area: "Yaba",
+    items: [{ ref: phone, quantity: 1 }],
+  });
+  await prisma.payment.upsert({
+    where: { reference: "PAY-SEED-1012" },
+    update: { status: "FAILED" }, // reset after late-webhook tests
+    create: {
+      order_id: expiredOrder.id,
+      store_id: storeId,
+      provider_config_id: providerId,
+      userId: customer.id,
+      reference: "PAY-SEED-1012",
+      provider_reference: "psk_seed_1012",
+      payment_method: "PROVIDER",
+      amount: expiredOrder.total,
+      currency: "NAIRA",
+      status: "FAILED",
+    },
+  });
+  await seedReservation({
+    orderId: expiredOrder.id,
+    status: "EXPIRED",
+    expiresAt: new Date(t - 2 * HOUR),
+  });
+
+  // reserved_quantity must equal the sum of ACTIVE reservation items
+  await prisma.$executeRaw`
+    UPDATE "Product" p
+    SET reserved_quantity = COALESCE((
+      SELECT SUM(ri.quantity)
+      FROM "InventoryReservationItem" ri
+      JOIN "InventoryReservation" r ON r.id = ri.reservation_id
+      WHERE ri.product_id = p.id AND r.status = 'ACTIVE'
+    ), 0)::int
+  `;
+
   const itemFor = (orderId: number, productId: number) =>
     prisma.orderItems.findFirstOrThrow({
       where: { order_id: orderId, product_id: productId },
@@ -1222,7 +1379,7 @@ async function seedCartAndOrders(
   });
 
   console.log(
-    "Seeded carts, 10 orders, payments, webhook events and 6 refund requests",
+    "Seeded carts, 12 orders, payments, webhook events, 6 refund requests and inventory reservations",
   );
 }
 
