@@ -594,12 +594,12 @@ router.patch(
 
 // deactivate product endpoint
 router.delete(
-  "/products/:product_id/archive",
+  "/products/:product_id/archive/:store_id",
   authenticateAndVerifyCsrf,
   requireStorePermission("MANAGE_PRODUCTS"),
   async (req: Request, res: Response) => {
     try {
-      const storeId = Number(req.query.store_id);
+      const storeId = Number(req.params.store_id);
       const productId = Number(req.params.product_id);
 
       if (!Number.isInteger(productId) || productId <= 0) {
