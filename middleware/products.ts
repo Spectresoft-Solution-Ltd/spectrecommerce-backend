@@ -230,7 +230,7 @@ const validateProductUpdateInput = async (
       .number()
       .int()
       .positive()
-      .safeParse(req.query.id);
+      .safeParse(req.params.store_id);
 
     const categoryIdParam = z.coerce
       .number()
@@ -260,7 +260,7 @@ const validateProductUpdateInput = async (
       return res.status(400).json({
         success: false,
         message:
-          "Invalid or missing query parameters (id, category_id) or product ID (param)",
+          "Invalid or missing query parameters (category ID) or Store ID or product ID (param)",
       });
     }
 
