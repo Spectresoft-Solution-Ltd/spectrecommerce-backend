@@ -14,10 +14,13 @@ export const invalidateStoreCaches = async (storeId?: number) => {
       },
     });
 
-    if (!memberships.length) {
-      const cacheKey = `redis_store:public:${storeId}`;
-      await redis.del(cacheKey);
-    }
+    const cacheKeys1 = [
+      `redis_store:public:${storeId}`,
+      `redis_store:${storeId}:shipping`,
+    ];
+    await redis.del(...cacheKeys1);
+
+    if (!memberships.length) return;
 
     const cacheKeys = memberships.flatMap(({ user }) => [
       `redis_store:${user.username}`,

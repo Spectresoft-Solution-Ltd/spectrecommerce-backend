@@ -1107,6 +1107,16 @@ router.get(
         });
       }
 
+      const cacheKey = `redis_store:${storeId}:shipping`;
+      const cachedData = await redis.get(cacheKey);
+
+      if (cachedData)
+        return res.status(200).json({
+          success: true,
+          message: "Store configuration fetched successfully",
+          data: JSON.parse(cachedData),
+        });
+
       let isActive = true;
 
       if (typeof is_active === "string") {
@@ -1173,8 +1183,16 @@ router.get(
         })),
       }));
 
+      await redis.set(
+        cacheKey,
+        JSON.stringify(shippingZones),
+        "EX",
+        4 * 60 * 60,
+      );
+
       return res.status(200).json({
         success: true,
+        message: "Store configuration fetched successfully",
         data: shippingZones,
       });
     } catch (err) {
