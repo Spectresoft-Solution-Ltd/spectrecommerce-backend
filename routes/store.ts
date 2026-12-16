@@ -1,6 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import { redis } from "../lib/redis.js";
-import { authenticateAndVerifyCsrf } from "../middleware/auth.js";
+import {
+  authenticateAndVerifyCsrf,
+  optionalAuthenticate,
+} from "../middleware/auth.js";
 import { prisma } from "../lib/prisma.js";
 import {
   requireStorePermission,
@@ -24,6 +27,7 @@ import {
 import { encryptData } from "../utils/algorithm/index.js";
 import { upload } from "../lib/multer.js";
 import { Currency } from "../generated/prisma/enums.js";
+import { ensureGuestId } from "../middleware/cart.js";
 
 const router = Router();
 
@@ -197,6 +201,7 @@ router.get(
         },
         include: {
           products: true,
+          shippingZones: true,
         },
       });
 
@@ -1003,4 +1008,102 @@ router.patch(
   },
 );
 
+router.get(
+  "/store/:store_id/settings/shipping",
+  optionalAuthenticate,
+  ensureGuestId,
+  async (req: Request, res: Response) => {
+    try {
+      const { store_id } = req.params;
+      const { is_active } = req.query;
+
+      const storeId = Number(store_id);
+
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid store ID",
+        });
+      }
+
+      let isActive = true;
+
+      if (typeof is_active === "string") {
+        if (is_active === "true") {
+          isActive = true;
+        } else if (is_active === "false") {
+          isActive = false;
+        } else {
+          return res.status(400).json({
+            success: false,
+            message: "is_active must be either true or false",
+          });
+        }
+      }
+
+      const foundSettings = await prisma.store.findUnique({
+        where: {
+          id: storeId,
+        },
+        select: {
+          shippingZones: {
+            where: {
+              is_active: isActive,
+            },
+            include: {
+              rates: true,
+              areas: {
+                include: {
+                  location: true,
+                },
+              },
+              country: true,
+              region: true,
+            },
+          },
+        },
+      });
+
+      if (!foundSettings) {
+        return res.status(404).json({
+          success: false,
+          message: "Shipping configuration for store not found!",
+        });
+      }
+
+      const shippingZones = foundSettings.shippingZones.map((zone) => ({
+        id: zone.id,
+        name: zone.name,
+        state: zone.state,
+        country: zone.country,
+        region: zone.region,
+        areas: zone.areas.map((area) => ({
+          id: area.id,
+          name: area.name,
+          state: area.state,
+          location_id: area.location_id,
+          location: area.location,
+          rates: zone.rates.map((rate) => ({
+            id: rate.id,
+            currency: rate.currency,
+            delivery_fee: rate.delivery_fee.toString(),
+            is_active: rate.is_active,
+          })),
+        })),
+      }));
+
+      return res.status(200).json({
+        success: true,
+        data: shippingZones,
+      });
+    } catch (err) {
+      console.error("Failed to get store shipping config:", err);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to get store shipping configuration",
+      });
+    }
+  },
+);
 export default router;
