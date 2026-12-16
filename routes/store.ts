@@ -28,6 +28,8 @@ import { encryptData } from "../utils/algorithm/index.js";
 import { upload } from "../lib/multer.js";
 import { Currency } from "../generated/prisma/enums.js";
 import { ensureGuestId } from "../middleware/cart.js";
+import { invalidateStoreCaches } from "../utils/functions/store.js";
+import { serializeBigInt } from "../utils/functions/index.js";
 
 const router = Router();
 
@@ -201,7 +203,6 @@ router.get(
         },
         include: {
           products: true,
-          shippingZones: true,
         },
       });
 
@@ -235,67 +236,145 @@ router.get(
 
 router.get(
   "/store/:id",
-  authenticateAndVerifyCsrf,
+  optionalAuthenticate,
+  ensureGuestId,
   validateparam,
   async (req: Request, res: Response) => {
     try {
+      const { id } = req.params;
+      const storeId = Number(id);
       const user = req.user;
 
-      if (!user)
-        return res
-          .status(401)
-          .json({ success: false, message: "Authentication required" });
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid store ID",
+        });
+      }
 
-      const { id } = req.params;
+      // Check membership only if the visitor is authenticated.
+      let isMember = false;
 
-      const storeId = Number(id);
+      if (user) {
+        const membership = await prisma.storeMembership.findFirst({
+          where: {
+            store_id: storeId,
+            user: {
+              username: user.username,
+            },
+          },
+          select: {
+            id: true,
+          },
+        });
 
-      const cacheKey = `redis_store:${user.username}:${storeId}`;
+        isMember = Boolean(membership);
+      }
+
+      // Guests and authenticated non-members share the public cache.
+      const cacheKey = isMember
+        ? `redis_store:${user!.username}:${storeId}`
+        : `redis_store:public:${storeId}`;
 
       const cachedStore = await redis.get(cacheKey);
 
-      if (cachedStore)
-        return res
-          .status(200)
-          .json({ message: "Fetch successful", data: JSON.parse(cachedStore) });
+      if (cachedStore) {
+        return res.status(200).json({
+          success: true,
+          message: "Fetch successful",
+          data: JSON.parse(cachedStore),
+        });
+      }
 
-      const foundStore = await prisma.store.findFirst({
+      const foundStore = await prisma.store.findUnique({
         where: {
           id: storeId,
-          storeMemberships: {
-            some: {
-              user: {
-                username: user.username,
-              },
-            },
-          },
         },
         include: {
-          plan: true,
           storeAppearance: true,
           storeCurrencies: true,
           storeDomains: true,
           bankAccounts: true,
           categories: true,
           products: true,
+          shippingZones: {
+            include: {
+              country: true,
+              region: true,
+              rates: true,
+              areas: {
+                include: {
+                  location: true,
+                },
+              },
+            },
+          },
+
+          ...(isMember && {
+            plan: true,
+          }),
         },
       });
 
-      if (!foundStore)
-        return res
-          .status(404)
-          .json({ success: false, message: "store for user not found" });
+      if (!foundStore) {
+        return res.status(404).json({
+          success: false,
+          message: "Store not found",
+        });
+      }
 
-      await redis.set(cacheKey, JSON.stringify(foundStore), "EX", 4 * 60 * 60);
+      const shippingZones = foundStore.shippingZones.map((zone) => ({
+        id: zone.id,
+        name: zone.name,
+        state: zone.state,
+        is_active: zone.is_active,
+        country: zone.country,
+        region: zone.region,
 
-      return res
-        .status(200)
-        .json({ success: true, message: "Fetch successful", data: foundStore });
+        areas: zone.areas.map((area) => ({
+          id: area.id,
+          name: area.name,
+          state: area.state,
+          location: area.location,
+
+          rates: zone.rates
+            .filter((rate) => rate.is_active)
+            .map((rate) => ({
+              id: rate.id,
+              currency: rate.currency,
+              delivery_fee: rate.delivery_fee,
+              is_active: rate.is_active,
+            })),
+        })),
+      }));
+
+      const responseData = {
+        ...foundStore,
+        shippingZones,
+      };
+
+      const serializedStore = serializeBigInt(responseData);
+
+      await redis.set(
+        cacheKey,
+        JSON.stringify(serializedStore),
+        "EX",
+        4 * 60 * 60,
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Fetch successful",
+        isMember,
+        data: serializedStore,
+      });
     } catch (err) {
       console.error("Error fetching store details", err);
-      return res
-        .status(500)
-        .json({ success: false, message: "Problem fetching store details" });
+
+      return res.status(500).json({
+        success: false,
+        message: "Problem fetching store details",
+      });
     }
   },
 );
@@ -986,6 +1065,8 @@ router.patch(
             },
           });
         }
+
+        await invalidateStoreCaches(storeId);
 
         return {
           status: 200,
