@@ -59,7 +59,9 @@ interface SeedStore {
 
 interface SeedShippingZone {
   name: string;
-  state: string;
+  country?: string; // ISO code, default "NG"
+  state?: string; // legacy display field, and the parent of `areas` in the location tree
+  wholeState?: boolean;
   is_active?: boolean;
   areas: string[]; // empty = state-wide zone
   rates: Partial<Record<CurrencyCode, bigint>>; // kobo / cent
@@ -68,7 +70,7 @@ interface SeedShippingZone {
 interface ZoneRef {
   id: number;
   name: string;
-  state: string;
+  state?: string;
 }
 
 interface ProductRef {
@@ -105,6 +107,94 @@ const plans = [
     max_products: 1000n,
   },
 ];
+
+// ---------- Countries and locations ----------
+
+const countries = [
+  { code: "NG", iso3: "NGA", name: "Nigeria" },
+  { code: "GH", iso3: "GHA", name: "Ghana" },
+];
+
+const locationTree: Record<
+  string,
+  { name: string; type: string; areas: string[] }[]
+> = {
+  NG: [
+    {
+      name: "Lagos",
+      type: "STATE",
+      areas: ["Lekki", "Victoria Island", "Ikoyi", "Ikeja", "Yaba", "Surulere"],
+    },
+    { name: "Ogun", type: "STATE", areas: [] },
+    { name: "FCT", type: "STATE", areas: ["Wuse", "Garki"] },
+  ],
+  GH: [{ name: "Greater Accra", type: "REGION", areas: ["Accra", "Tema"] }],
+};
+
+async function seedLocations() {
+  const ids: Record<string, string> = {}; // "NG/Lagos" and "NG/Lagos/Lekki" -> node id
+
+  for (const c of countries) {
+    await prisma.country.upsert({
+      where: { code: c.code },
+      update: { iso3: c.iso3, name: c.name },
+      create: c,
+    });
+  }
+
+  const upsertNode = (
+    country_code: string,
+    parent_id: string | null,
+    name: string,
+    type: string,
+    key: string,
+  ) =>
+    prisma.locationNode.upsert({
+      where: {
+        country_code_source_external_id: {
+          country_code,
+          source: "seed",
+          external_id: key,
+        },
+      },
+      update: { name, type, parent_id },
+      create: {
+        country_code,
+        parent_id,
+        name,
+        type,
+        source: "seed",
+        external_id: key,
+      },
+    });
+
+  for (const [code, regions] of Object.entries(locationTree)) {
+    for (const r of regions) {
+      const region = await upsertNode(
+        code,
+        null,
+        r.name,
+        r.type,
+        `${code}/${r.name}`,
+      );
+      ids[`${code}/${r.name}`] = region.id;
+
+      for (const a of r.areas) {
+        const area = await upsertNode(
+          code,
+          region.id,
+          a,
+          "AREA",
+          `${code}/${r.name}/${a}`,
+        );
+        ids[`${code}/${r.name}/${a}`] = area.id;
+      }
+    }
+  }
+
+  console.log("Seeded countries and location tree");
+  return ids;
+}
 
 // ---------- Users ----------
 
@@ -197,6 +287,7 @@ const stores: SeedStore[] = [
       {
         name: "Lagos Island",
         state: "Lagos",
+        wholeState: true,
         areas: ["Lekki", "Victoria Island", "Ikoyi"],
         rates: { NAIRA: 250000n, DOLLAR: 200n },
       },
@@ -218,6 +309,12 @@ const stores: SeedStore[] = [
         is_active: false,
         areas: ["Wuse", "Garki"],
         rates: { NAIRA: 600000n },
+      },
+      {
+        name: "Ghana (international)",
+        country: "GH",
+        areas: [], // no state, no areas = country-wide
+        rates: { DOLLAR: 3500n }, // USD only
       },
     ],
     members: [
@@ -351,8 +448,14 @@ const stores: SeedStore[] = [
       {
         name: "All Lagos",
         state: "Lagos",
+        wholeState: true,
         areas: [],
         rates: { NAIRA: 100000n },
+      },
+      {
+        name: "Rest of Nigeria",
+        areas: [], // country-wide fallback
+        rates: { NAIRA: 350000n },
       },
     ],
     products: [
@@ -371,7 +474,10 @@ const stores: SeedStore[] = [
   },
 ];
 
-async function seedStores(userMap: Record<string, { id: number }>) {
+async function seedStores(
+  userMap: Record<string, { id: number }>,
+  locationIds: Record<string, string>,
+) {
   const storeIds: Record<string, number> = {};
   const providerIds: Record<string, number> = {};
   const products: Record<string, ProductRef> = {}; // key: `${storeSlug}:${productSlug}`
@@ -480,38 +586,51 @@ async function seedStores(userMap: Record<string, { id: number }>) {
 
     for (const z of s.shipping) {
       const isActive = z.is_active ?? true;
+      const country = z.country ?? "NG";
+      const regionId =
+        z.wholeState && z.state ? locationIds[`${country}/${z.state}`] : null;
+      if (z.wholeState && !regionId) {
+        throw new Error(`Unknown region ${country}/${z.state} in "${z.name}"`);
+      }
       const zone = await prisma.storeShippingZone.upsert({
         where: {
-          store_id_state_name: {
+          store_id_country_code_name: {
             store_id: store.id,
-            state: z.state,
+            country_code: country,
             name: z.name,
           },
         },
-        update: { is_active: isActive },
+        update: {
+          is_active: isActive,
+          state: z.state ?? null,
+          region_id: regionId,
+        },
         create: {
           store_id: store.id,
+          country_code: country,
           name: z.name,
-          state: z.state,
+          state: z.state ?? null,
+          region_id: regionId,
           is_active: isActive,
         },
       });
 
       for (const area of z.areas) {
+        const locationId = locationIds[`${country}/${z.state}/${area}`];
+        if (!locationId) {
+          throw new Error(`Unknown location ${country}/${z.state}/${area}`);
+        }
         await prisma.storeShippingArea.upsert({
           where: {
-            store_id_state_name: {
-              store_id: store.id,
-              state: z.state,
-              name: area,
-            },
+            shipping_zone_id_name: { shipping_zone_id: zone.id, name: area },
           },
-          update: { shipping_zone_id: zone.id },
+          update: { state: z.state ?? null, location_id: locationId },
           create: {
             shipping_zone_id: zone.id,
             store_id: store.id,
-            state: z.state,
+            state: z.state ?? null,
             name: area,
+            location_id: locationId,
           },
         });
       }
@@ -1402,8 +1521,9 @@ async function seed() {
     console.log(`Seeded plan: ${plan.name}`);
   }
 
+  const locationIds = await seedLocations();
   const userMap = await seedUsers();
-  const catalog = await seedStores(userMap);
+  const catalog = await seedStores(userMap, locationIds);
   await seedCartAndOrders(userMap, catalog);
 
   console.log("Database seeding completed.");
