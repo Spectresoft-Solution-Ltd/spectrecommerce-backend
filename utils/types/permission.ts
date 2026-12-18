@@ -13,7 +13,9 @@ export type StorePermission =
   | "MANAGE_MEMBERS"
   | "MANAGE_ROLES"
   | "TRANSFER_OWNERSHIP"
-  | "DELETE_STORE";
+  | "DELETE_STORE"
+  | "UPDATE_STORE_FEES"
+  | "UPDATE_STORE_PROVIDERS";
 
 export const ROLE_PERMISSIONS: Record<StoreRole, StorePermission[]> = {
   OWNER: [
@@ -30,6 +32,8 @@ export const ROLE_PERMISSIONS: Record<StoreRole, StorePermission[]> = {
     "MANAGE_ROLES",
     "TRANSFER_OWNERSHIP",
     "DELETE_STORE",
+    "UPDATE_STORE_FEES",
+    "UPDATE_STORE_PROVIDERS",
   ],
 
   ADMIN: [
@@ -44,6 +48,8 @@ export const ROLE_PERMISSIONS: Record<StoreRole, StorePermission[]> = {
     "MANAGE_DOMAINS",
     "MANAGE_MEMBERS",
     "MANAGE_ROLES",
+    "UPDATE_STORE_FEES",
+    "UPDATE_STORE_PROVIDERS",
   ],
 
   STAFF: ["VIEW_STORE"],

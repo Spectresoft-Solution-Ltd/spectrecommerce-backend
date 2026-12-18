@@ -93,12 +93,6 @@ const validateProductCreateInput = async (
 
     const result = inputSchema.safeParse(req.body);
 
-    const storeIdParam = z.coerce
-      .number()
-      .int()
-      .positive()
-      .safeParse(req.query.id);
-
     const categoryIdParam = z.coerce
       .number()
       .int()
@@ -113,7 +107,7 @@ const validateProductCreateInput = async (
       });
     }
 
-    if (!storeIdParam.success || !categoryIdParam.success) {
+    if (!categoryIdParam.success) {
       return res.status(400).json({
         success: false,
         message: "Invalid or missing query parameters",
@@ -303,7 +297,7 @@ const uploadProductImagesToCloudinary = async (
       });
     }
 
-    const storeId = Number(req.query.id);
+    const storeId = Number(req.params.store_id);
     const categoryId = Number(req.query.category_id);
 
     const files = Array.isArray(req.files)

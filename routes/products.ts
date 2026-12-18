@@ -34,6 +34,7 @@ import type {
   ProductUncheckedUpdateInput,
   ProductGetPayload,
 } from "../generated/prisma/models/Product.js";
+import { invalidateStoreCaches } from "../utils/functions/store.js";
 
 type ProductWithRelations = ProductGetPayload<{
   include: {
@@ -47,7 +48,7 @@ const router = Router();
 
 // Create Product route
 router.post(
-  "/products",
+  "/:store_id/products",
   authenticateAndVerifyCsrf,
   requireStorePermission("MANAGE_PRODUCTS"),
   upload.fields([{ name: "product_images", maxCount: 5 }]),
@@ -62,14 +63,29 @@ router.post(
           .status(401)
           .json({ success: false, message: "Authentication required!" });
 
-      const { category_id, id } = req.query;
+      const { category_id } = req.query;
+      const { store_id } = req.params;
 
       const product_images = req.cloudinaryUploads?.product_images ?? [];
       const image_url = product_images.map((image) => image.secure_url);
 
+      const categoryExists = await prisma.category.findUnique({
+        where: {
+          id_store_id: { id: Number(category_id), store_id: Number(store_id) },
+        },
+      });
+
+      if (!categoryExists) {
+        await cleanupProductImages(req);
+        return res.status(404).json({
+          success: false,
+          message: "product category selected does not belong to store",
+        });
+      }
+
       const product = await prisma.product.findFirst({
         where: {
-          store_id: Number(id),
+          store_id: Number(store_id),
           OR: [
             { slug: req.body.slug },
             ...(req.body.sku ? [{ sku: req.body.sku }] : []),
@@ -77,12 +93,12 @@ router.post(
         },
       });
       const category = await prisma.category.findFirst({
-        where: { id: Number(category_id), store_id: Number(id) },
+        where: { id: Number(category_id), store_id: Number(store_id) },
       });
 
       const membership = await prisma.storeMembership.findFirst({
         where: {
-          store_id: Number(id),
+          store_id: Number(store_id),
           user_id: Number(user.sub),
         },
         include: {
@@ -175,12 +191,15 @@ router.post(
             create: prices,
           },
           sku: constructedBody.sku,
-          store: { connect: { id: Number(id) } },
+          store: { connect: { id: Number(store_id) } },
           category: { connect: { id: Number(category_id) } },
         },
       });
 
-      await invalidateProductsCache(Number(id));
+      await Promise.all([
+        invalidateProductsCache(Number(store_id)),
+        invalidateStoreCaches(Number(store_id)),
+      ]);
 
       res
         .status(201)
@@ -570,6 +589,7 @@ router.patch(
       await Promise.all([
         invalidateProductsCache(storeId),
         invalidateAffectedCartsForProduct(productId),
+        invalidateStoreCaches(Number(storeId)),
       ]);
 
       return res.status(200).json({
@@ -644,6 +664,7 @@ router.patch(
       await Promise.all([
         invalidateProductsCache(storeId),
         invalidateAffectedCartsForProduct(productId),
+        await invalidateStoreCaches(Number(storeId)),
       ]);
 
       return res.status(200).json({
@@ -716,6 +737,7 @@ router.patch(
       await Promise.all([
         invalidateProductsCache(storeId),
         invalidateAffectedCartsForProduct(productId),
+        await invalidateStoreCaches(Number(storeId)),
       ]);
 
       return res.status(200).json({
@@ -775,6 +797,7 @@ router.delete(
       await Promise.all([
         invalidateProductsCache(storeId),
         invalidateAffectedCartsForProduct(productId),
+        await invalidateStoreCaches(Number(storeId)),
       ]);
 
       return res.status(200).json({

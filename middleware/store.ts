@@ -3,7 +3,7 @@ import { type Request, type Response, type NextFunction } from "express";
 import { UploadApiResponse } from "cloudinary";
 import sharp from "sharp";
 import { uploadToCloudinary } from "../utils/functions/index.js";
-import { CloudinaryRequest } from "../utils/types/index.js";
+import { CloudinaryRequest, convertToMinorUnit } from "../utils/types/index.js";
 import { cloudinary } from "../lib/cloudinanry.js";
 import { prisma } from "../lib/prisma.js";
 import {
@@ -147,7 +147,7 @@ const validateQuery = async (
   next: NextFunction,
 ) => {
   try {
-    const result = z.string().safeParse(req.query.id);
+    const result = z.string().safeParse(req.params.store_id);
 
     if (!result.success) {
       return res.status(400).json({
@@ -181,7 +181,7 @@ const validateStoreAppearanceInputs = async (
       })
       .partial();
 
-    const param = z.string().safeParse(req.query.id);
+    const param = z.string().safeParse(req.params.store_id);
 
     const result = inputSchema.safeParse(req.body);
     if (!result.success) {
@@ -223,7 +223,7 @@ const uploadStoreImagesToCloudinary = async (
       });
     }
 
-    const storeId = Number(req.query.id);
+    const storeId = Number(req.params.store_id);
 
     const files = Array.isArray(req.files)
       ? req.files
@@ -315,7 +315,7 @@ const validateBankAccountInput = async (
     });
 
     const paramSchema = z.object({
-      id: z.string(),
+      store_id: z.string(),
     });
 
     const result = inputSchema.safeParse(req.body);
@@ -327,7 +327,7 @@ const validateBankAccountInput = async (
       });
     }
 
-    const param = paramSchema.safeParse(req.query);
+    const param = paramSchema.safeParse(req.params);
 
     if (!param.success)
       return res.status(400).json({
@@ -353,7 +353,7 @@ const validateBankFetchQuery = async (
 ) => {
   try {
     const query = z.string();
-    const result = query.safeParse(req.query.id);
+    const result = query.safeParse(req.params.store_id);
 
     if (!result.success) {
       return res.status(400).json({
@@ -448,14 +448,6 @@ const validateProviderConfigInputs = async (
       });
     }
 
-    const param = z.string().safeParse(req.query.id);
-    if (!param.success) {
-      return res.status(400).json({
-        message: "iquery parameter missing",
-        errors: z.treeifyError(param.error),
-      });
-    }
-
     req.body = result.data;
     next();
   } catch (err) {
@@ -483,13 +475,6 @@ const validateBankAccountDeleteInput = async (
     });
 
     const result = inputSchema.safeParse(req.body);
-    const param = z.string().safeParse(req.query.id);
-
-    if (!param.success)
-      return res.status(400).json({
-        message: "query parameter missing!",
-        errors: z.treeifyError(param.error),
-      });
 
     if (!result.success)
       return res.status(400).json({
@@ -545,6 +530,116 @@ const validateProviderConfigInput = async (
     return res.status(500).json({
       success: false,
       message: "Problem validating provider configuration inputs",
+    });
+  }
+};
+
+const validateStoreShippingFeesInputs = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const inputSchema = z.object({
+      zone: z
+        .object({
+          name: z.string().trim().min(2).max(100),
+          state: z.string().trim().min(2).max(100).optional(),
+          is_active: z.boolean().default(true),
+          country_code: z.string().trim().min(2).max(2),
+          region_id: z.string().trim().optional(),
+
+          areas: z
+            .array(
+              z.object({
+                name: z.string().trim().min(1).max(100),
+                location_id: z.string().trim().optional(),
+              }),
+            )
+            .min(1),
+
+          rates: z
+            .array(
+              z.object({
+                currency: z.enum(["NAIRA", "DOLLAR"]),
+                is_active: z.boolean().default(true),
+                delivery_fee: z
+                  .string()
+                  .trim()
+                  .regex(
+                    /^\d+(\.\d{1,2})?$/,
+                    "Amount must be a valid number with a maximum of 2 decimal places",
+                  )
+                  .transform((value) => convertToMinorUnit(value)),
+              }),
+            )
+            .min(1),
+        })
+        .superRefine((zone, ctx) => {
+          // Check for duplicate area names.
+          const areaNames = new Set<string>();
+
+          zone.areas.forEach((area, index) => {
+            const normalizedName = area.name.toLowerCase();
+
+            if (areaNames.has(normalizedName)) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["areas", index, "name"],
+                message: `Duplicate area: ${area.name}`,
+              });
+            }
+
+            areaNames.add(normalizedName);
+          });
+
+          // Check for duplicate currencies.
+          const currencies = new Set<string>();
+
+          zone.rates.forEach((rate, index) => {
+            if (currencies.has(rate.currency)) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["rates", index, "currency"],
+                message: `Duplicate currency: ${rate.currency}`,
+              });
+            }
+
+            currencies.add(rate.currency);
+          });
+        }),
+    });
+
+    const result = inputSchema.safeParse(req.body);
+    const queryResult = z.coerce
+      .number()
+      .int()
+      .positive()
+      .safeParse(req.params.store_id);
+
+    if (!queryResult.success)
+      return res.status(400).json({
+        success: false,
+        message: "Invalid query param",
+        errors: z.treeifyError(queryResult.error),
+      });
+
+    if (!result.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request body",
+        errors: z.treeifyError(result.error),
+      });
+    }
+
+    req.body = result.data;
+    next();
+  } catch (err) {
+    console.error("Problem validating shipping fees inputs:", err);
+
+    return res.status(500).json({
+      success: false,
+      message: "Problem validating store shipping fees",
     });
   }
 };
@@ -622,4 +717,5 @@ export {
   validateProviderConfigInputs,
   validateBankAccountDeleteInput,
   validateProviderConfigInput,
+  validateStoreShippingFeesInputs,
 };

@@ -1,6 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import { redis } from "../lib/redis.js";
-import { authenticateAndVerifyCsrf } from "../middleware/auth.js";
+import {
+  authenticateAndVerifyCsrf,
+  optionalAuthenticate,
+} from "../middleware/auth.js";
 import { prisma } from "../lib/prisma.js";
 import {
   requireStorePermission,
@@ -14,6 +17,7 @@ import {
   validateQuery,
   validateStoreAppearanceInputs,
   validateStoreInput,
+  validateStoreShippingFeesInputs,
 } from "../middleware/store.js";
 import {
   BankAccouts,
@@ -23,6 +27,9 @@ import {
 import { encryptData } from "../utils/algorithm/index.js";
 import { upload } from "../lib/multer.js";
 import { Currency } from "../generated/prisma/enums.js";
+import { ensureGuestId } from "../middleware/cart.js";
+import { invalidateStoreCaches } from "../utils/functions/store.js";
+import { serializeBigInt } from "../utils/functions/index.js";
 
 const router = Router();
 
@@ -229,73 +236,151 @@ router.get(
 
 router.get(
   "/store/:id",
-  authenticateAndVerifyCsrf,
+  optionalAuthenticate,
+  ensureGuestId,
   validateparam,
   async (req: Request, res: Response) => {
     try {
+      const { id } = req.params;
+      const storeId = Number(id);
       const user = req.user;
 
-      if (!user)
-        return res
-          .status(401)
-          .json({ success: false, message: "Authentication required" });
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid store ID",
+        });
+      }
 
-      const { id } = req.params;
+      // Check membership only if the visitor is authenticated.
+      let isMember = false;
 
-      const storeId = Number(id);
+      if (user) {
+        const membership = await prisma.storeMembership.findFirst({
+          where: {
+            store_id: storeId,
+            user: {
+              username: user.username,
+            },
+          },
+          select: {
+            id: true,
+          },
+        });
 
-      const cacheKey = `redis_store:${user.username}:${storeId}`;
+        isMember = Boolean(membership);
+      }
+
+      // Guests and authenticated non-members share the public cache.
+      const cacheKey = isMember
+        ? `redis_store:${user!.username}:${storeId}`
+        : `redis_store:public:${storeId}`;
 
       const cachedStore = await redis.get(cacheKey);
 
-      if (cachedStore)
-        return res
-          .status(200)
-          .json({ message: "Fetch successful", data: JSON.parse(cachedStore) });
+      if (cachedStore) {
+        return res.status(200).json({
+          success: true,
+          message: "Fetch successful",
+          data: JSON.parse(cachedStore),
+        });
+      }
 
-      const foundStore = await prisma.store.findFirst({
+      const foundStore = await prisma.store.findUnique({
         where: {
           id: storeId,
-          storeMemberships: {
-            some: {
-              user: {
-                username: user.username,
-              },
-            },
-          },
         },
         include: {
-          plan: true,
           storeAppearance: true,
           storeCurrencies: true,
           storeDomains: true,
           bankAccounts: true,
           categories: true,
           products: true,
+          shippingZones: {
+            include: {
+              country: true,
+              region: true,
+              rates: true,
+              areas: {
+                include: {
+                  location: true,
+                },
+              },
+            },
+          },
+
+          ...(isMember && {
+            plan: true,
+          }),
         },
       });
 
-      if (!foundStore)
-        return res
-          .status(404)
-          .json({ success: false, message: "store for user not found" });
+      if (!foundStore) {
+        return res.status(404).json({
+          success: false,
+          message: "Store not found",
+        });
+      }
 
-      await redis.set(cacheKey, JSON.stringify(foundStore), "EX", 4 * 60 * 60);
+      const shippingZones = foundStore.shippingZones.map((zone) => ({
+        id: zone.id,
+        name: zone.name,
+        state: zone.state,
+        is_active: zone.is_active,
+        country: zone.country,
+        region: zone.region,
 
-      return res
-        .status(200)
-        .json({ success: true, message: "Fetch successful", data: foundStore });
+        areas: zone.areas.map((area) => ({
+          id: area.id,
+          name: area.name,
+          state: area.state,
+          location: area.location,
+
+          rates: zone.rates
+            .filter((rate) => rate.is_active)
+            .map((rate) => ({
+              id: rate.id,
+              currency: rate.currency,
+              delivery_fee: rate.delivery_fee,
+              is_active: rate.is_active,
+            })),
+        })),
+      }));
+
+      const responseData = {
+        ...foundStore,
+        shippingZones,
+      };
+
+      const serializedStore = serializeBigInt(responseData);
+
+      await redis.set(
+        cacheKey,
+        JSON.stringify(serializedStore),
+        "EX",
+        4 * 60 * 60,
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Fetch successful",
+        isMember,
+        data: serializedStore,
+      });
     } catch (err) {
       console.error("Error fetching store details", err);
-      return res
-        .status(500)
-        .json({ success: false, message: "Problem fetching store details" });
+
+      return res.status(500).json({
+        success: false,
+        message: "Problem fetching store details",
+      });
     }
   },
 );
 
 router.patch(
-  "/store/settings/appearance",
+  "/store/:store_id/settings/appearance",
   authenticateAndVerifyCsrf,
   requireStorePermission("UPDATE_STORE_APPEARANCE"),
   upload.fields([
@@ -315,7 +400,7 @@ router.patch(
         });
       }
 
-      const storeId = Number(req.query.id);
+      const storeId = Number(req.params.store_id);
 
       if (!Number.isInteger(storeId) || storeId <= 0) {
         return res.status(400).json({
@@ -404,7 +489,7 @@ router.patch(
 );
 
 router.get(
-  "/store/settings/appearance",
+  "/store/:store_id/settings/appearance",
   authenticateAndVerifyCsrf,
   validateQuery,
   async (req: Request, res: Response) => {
@@ -415,8 +500,8 @@ router.get(
           .status(401)
           .json({ success: false, message: "Authentication required!" });
 
-      const { id } = req.query;
-      const storeId = Number(id);
+      const { store_id } = req.params;
+      const storeId = Number(store_id);
 
       const cacheKey = `redis_store_appearance:${storeId}`;
 
@@ -456,7 +541,7 @@ router.get(
 );
 
 router.patch(
-  "/store/settings/bankaccounts",
+  "/store/:store_id/settings/bankaccounts",
   authenticateAndVerifyCsrf,
   requireStorePermission("UPDATE_STORE_BANK_ACCOUNTS"),
   validateBankAccountInput,
@@ -471,7 +556,7 @@ router.patch(
         });
       }
 
-      const storeId = Number(req.query.id);
+      const storeId = Number(req.params.store_id);
       const { bank_accounts = [] } = req.body;
       const cacheKey = `redis_store_bankAC:${user.sub}:${storeId}`;
       const cacheKey1 = `redis_store:${user.username}:${storeId}`;
@@ -541,7 +626,7 @@ router.patch(
 );
 
 router.get(
-  "/store/settings/bankaccounts",
+  "/store/:store_id/settings/bankaccounts",
   authenticateAndVerifyCsrf,
   validateBankFetchQuery,
   async (req: Request, res: Response) => {
@@ -553,8 +638,8 @@ router.get(
           .status(401)
           .json({ success: false, message: "Authentication required!" });
 
-      const { id } = req.query;
-      const storeId = Number(id);
+      const { store_id } = req.params;
+      const storeId = Number(store_id);
 
       const cacheKey = `redis_store_bankAC:${user.sub}:${storeId}`;
       const cachedBankSettings = await redis.get(cacheKey);
@@ -607,7 +692,7 @@ router.get(
 );
 
 router.patch(
-  "/store/settings/currency",
+  "/store/:store_id/settings/currency",
   authenticateAndVerifyCsrf,
   requireStorePermission("UPDATE_STORE_CURRENCIES"),
   validateCurrencyInputs,
@@ -619,9 +704,9 @@ router.patch(
           .status(401)
           .json({ success: false, message: "Authentication required!" });
 
-      const { id } = req.query;
+      const { store_id } = req.params;
       const { default_currency, currencies = [] } = req.body;
-      const storeId = Number(id);
+      const storeId = Number(store_id);
       const cacheKey = `redis_store:${user.username}:${storeId}`;
 
       const result = await prisma.$transaction(async (tx) => {
@@ -712,9 +797,9 @@ router.patch(
 );
 
 router.patch(
-  "/store/settings/providers",
+  "/store/:store_id/settings/providers",
   authenticateAndVerifyCsrf,
-  requireStorePermission("UPDATE_STORE_BANK_ACCOUNTS"),
+  requireStorePermission("UPDATE_STORE_PROVIDERS"),
   validateProviderConfigInputs,
   async (req: Request, res: Response) => {
     try {
@@ -725,8 +810,8 @@ router.patch(
           .json({ success: false, message: "Authentication required!" });
 
       const { payment_providers = [] } = req.body;
-      const { id } = req.query;
-      const storeId = Number(id);
+      const { store_id } = req.params;
+      const storeId = Number(store_id);
 
       await prisma.$transaction(
         payment_providers.map((provider: PaymentProviders) => {
@@ -773,8 +858,9 @@ router.patch(
 );
 
 router.delete(
-  "/store/settings/bankaccounts",
+  "/store/:store_id/settings/bankaccounts",
   authenticateAndVerifyCsrf,
+  requireStorePermission("MANAGE_BANK_ACCOUNTS"),
   validateBankAccountDeleteInput,
   async (req: Request, res: Response) => {
     try {
@@ -785,8 +871,8 @@ router.delete(
           .json({ success: false, message: "Authentication required!" });
 
       const { ids = [] } = req.body;
-      const { id } = req.query;
-      const storeId = Number(id);
+      const { store_id } = req.params;
+      const storeId = Number(store_id);
 
       const cacheKey = `redis_store_bankAC:${user.sub}:${storeId}`;
       const cacheKey1 = `redis_store:${user.username}:${storeId}`;
@@ -823,8 +909,9 @@ router.delete(
 );
 
 router.delete(
-  "/store/settings/providers",
+  "/store/:store_id/settings/providers",
   authenticateAndVerifyCsrf,
+  requireStorePermission("UPDATE_STORE_PROVIDERS"),
   validateBankAccountDeleteInput,
   async (req: Request, res: Response) => {
     try {
@@ -835,8 +922,8 @@ router.delete(
           .json({ success: false, message: "Authentication required!" });
 
       const { ids = [] } = req.body;
-      const { id } = req.query;
-      const storeId = Number(id);
+      const { store_id } = req.params;
+      const storeId = Number(store_id);
 
       const result = await prisma.storePaymentProvider.deleteMany({
         where: {
@@ -867,4 +954,255 @@ router.delete(
   },
 );
 
+router.patch(
+  "/store/:store_id/settings/shipping",
+  authenticateAndVerifyCsrf,
+  requireStorePermission("UPDATE_STORE_FEES"),
+  validateStoreShippingFeesInputs,
+  async (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication required!",
+        });
+      }
+
+      const storeId = Number(req.params.store_id);
+
+      const { zone } = req.body;
+
+      const countryCode = zone.country_code.toUpperCase();
+
+      const result = await prisma.$transaction(async (tx) => {
+        const country = await tx.country.findUnique({
+          where: {
+            code: countryCode,
+          },
+          select: {
+            code: true,
+          },
+        });
+
+        if (!country) {
+          return {
+            status: 400,
+            message: "Invalid shipping country",
+          };
+        }
+
+        // Create or update shipping zone.
+        const shippingZone = await tx.storeShippingZone.upsert({
+          where: {
+            store_id_country_code_name: {
+              store_id: storeId,
+              country_code: countryCode,
+              name: zone.name,
+            },
+          },
+          create: {
+            store_id: storeId,
+            country_code: countryCode,
+            name: zone.name,
+            state: zone.state ?? null,
+            region_id: zone.region_id ?? null,
+            is_active: zone.is_active,
+          },
+          update: {
+            state: zone.state ?? null,
+            region_id: zone.region_id ?? null,
+            is_active: zone.is_active,
+          },
+          select: {
+            id: true,
+            store_id: true,
+            country_code: true,
+            region_id: true,
+          },
+        });
+
+        for (const area of zone.areas ?? []) {
+          await tx.storeShippingArea.upsert({
+            where: {
+              shipping_zone_id_name: {
+                shipping_zone_id: shippingZone.id,
+                name: area.name,
+              },
+            },
+            create: {
+              shipping_zone_id: shippingZone.id,
+              store_id: storeId,
+              name: area.name,
+              state: area.state ?? null,
+              location_id: area.location_id ?? null,
+            },
+            update: {
+              state: area.state ?? null,
+              location_id: area.location_id ?? null,
+            },
+          });
+        }
+
+        for (const rate of zone.rates ?? []) {
+          await tx.storeShippingRate.upsert({
+            where: {
+              shipping_zone_id_currency: {
+                shipping_zone_id: shippingZone.id,
+                currency: rate.currency,
+              },
+            },
+            create: {
+              shipping_zone_id: shippingZone.id,
+              currency: rate.currency,
+              delivery_fee: BigInt(rate.delivery_fee),
+              is_active: rate.is_active,
+            },
+            update: {
+              delivery_fee: BigInt(rate.delivery_fee),
+              is_active: rate.is_active,
+            },
+          });
+        }
+
+        await invalidateStoreCaches(storeId);
+
+        return {
+          status: 200,
+          message: "Shipping configuration saved successfully",
+        };
+      });
+
+      return res.status(result.status).json({
+        success: result.status === 200,
+        message: result.message,
+      });
+    } catch (err) {
+      console.error("Failed to update shipping fees:", err);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to save shipping configuration",
+      });
+    }
+  },
+);
+
+router.get(
+  "/store/:store_id/settings/shipping",
+  optionalAuthenticate,
+  ensureGuestId,
+  async (req: Request, res: Response) => {
+    try {
+      const { store_id } = req.params;
+      const { is_active } = req.query;
+
+      const storeId = Number(store_id);
+
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid store ID",
+        });
+      }
+
+      const cacheKey = `redis_store:${storeId}:shipping`;
+      const cachedData = await redis.get(cacheKey);
+
+      if (cachedData)
+        return res.status(200).json({
+          success: true,
+          message: "Store configuration fetched successfully",
+          data: JSON.parse(cachedData),
+        });
+
+      let isActive = true;
+
+      if (typeof is_active === "string") {
+        if (is_active === "true") {
+          isActive = true;
+        } else if (is_active === "false") {
+          isActive = false;
+        } else {
+          return res.status(400).json({
+            success: false,
+            message: "is_active must be either true or false",
+          });
+        }
+      }
+
+      const foundSettings = await prisma.store.findUnique({
+        where: {
+          id: storeId,
+        },
+        select: {
+          shippingZones: {
+            where: {
+              is_active: isActive,
+            },
+            include: {
+              rates: true,
+              areas: {
+                include: {
+                  location: true,
+                },
+              },
+              country: true,
+              region: true,
+            },
+          },
+        },
+      });
+
+      if (!foundSettings) {
+        return res.status(404).json({
+          success: false,
+          message: "Shipping configuration for store not found!",
+        });
+      }
+
+      const shippingZones = foundSettings.shippingZones.map((zone) => ({
+        id: zone.id,
+        name: zone.name,
+        state: zone.state,
+        country: zone.country,
+        region: zone.region,
+        areas: zone.areas.map((area) => ({
+          id: area.id,
+          name: area.name,
+          state: area.state,
+          location_id: area.location_id,
+          location: area.location,
+          rates: zone.rates.map((rate) => ({
+            id: rate.id,
+            currency: rate.currency,
+            delivery_fee: rate.delivery_fee.toString(),
+            is_active: rate.is_active,
+          })),
+        })),
+      }));
+
+      await redis.set(
+        cacheKey,
+        JSON.stringify(shippingZones),
+        "EX",
+        4 * 60 * 60,
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Store configuration fetched successfully",
+        data: shippingZones,
+      });
+    } catch (err) {
+      console.error("Failed to get store shipping config:", err);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to get store shipping configuration",
+      });
+    }
+  },
+);
 export default router;
