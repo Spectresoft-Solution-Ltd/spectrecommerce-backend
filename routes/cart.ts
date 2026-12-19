@@ -62,11 +62,15 @@ router.get(
         items: cart.cartItems.map((item) => {
           const product = item.product;
 
+          const availableStock = product
+            ? product.stock_quantity - product.reserved_quantity
+            : 0;
+
           const isAvailable =
             !!product &&
             product.is_active &&
             product.deleted_at === null &&
-            product.stock_quantity > 0;
+            availableStock > 0;
 
           return {
             ...item,
@@ -77,7 +81,7 @@ router.get(
                 ? "Product has been removed from store"
                 : !product.is_active
                   ? "Product temporarily unavailable"
-                  : product.stock_quantity <= 0
+                  : availableStock <= 0
                     ? "Product is temporarily out of stock"
                     : "In stock",
           };
@@ -133,7 +137,7 @@ router.post(
           .status(404)
           .json({ success: false, message: "Product for store not found" });
 
-      if (product.stock_quantity < 1)
+      if (product.stock_quantity - product.reserved_quantity < 1)
         return res.status(409).json({
           success: false,
           message: "Product for store is out of stock!",
@@ -157,22 +161,24 @@ router.post(
     ${cart.id}::int,
     ${store_id}::int,
     p.id,
-    LEAST(${quantity}::int, p.stock_quantity)
+    LEAST(${quantity}::int, p.stock_quantity - p.reserved_quantity)
   FROM "Product" p
   WHERE p.id = ${product_id}::int
     AND p.store_id = ${store_id}::int
     AND p.is_active = true
-    AND p.stock_quantity > 0
+    AND p.deleted_at IS NULL
+    AND p.stock_quantity - p.reserved_quantity > 0
 
   ON CONFLICT (cart_id, product_id)
   DO UPDATE SET
     quantity = LEAST(
       "CartItem".quantity + ${quantity}::int,
-      (SELECT stock_quantity
+      (SELECT stock_quantity - reserved_quantity
        FROM "Product"
        WHERE id = ${product_id}::int
          AND store_id = ${store_id}::int
          AND is_active = true
+         AND deleted_at IS NULL
       )
     )
   WHERE EXISTS (
@@ -181,7 +187,8 @@ router.post(
     WHERE id = ${product_id}::int
       AND store_id = ${store_id}::int
       AND is_active = true
-      AND stock_quantity > 0
+      AND deleted_at IS NULL
+      AND stock_quantity - reserved_quantity > 0
   );
 `;
 
@@ -243,14 +250,15 @@ router.patch(
           .status(404)
           .json({ success: false, message: "Product for store not found" });
 
-      if (product.stock_quantity < 1) {
+      const availableStock = product.stock_quantity - product.reserved_quantity;
+      if (availableStock < 1) {
         return res.status(409).json({
           success: false,
           message: "Product is currently out of stock",
         });
       }
 
-      const newQty = Math.min(quantity, product.stock_quantity);
+      const newQty = Math.min(quantity, availableStock);
 
       const result = await prisma.cartItem.updateMany({
         where: { cart_id: cart.id, product_id },
