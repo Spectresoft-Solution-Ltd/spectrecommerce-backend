@@ -240,6 +240,8 @@ model Payment {
   store_id            Int
   store               Store                 @relation(fields: [store_id], references: [id])
   reference           String                @unique
+  U_key               String?
+  checkout_url        String?
   provider_reference  String?
   payment_method      PaymentMethods
   amount              BigInt
@@ -253,13 +255,18 @@ model Payment {
   verified_by_user    User?                 @relation("PaymentVerifier", fields: [verified_by_user_id], references: [id], onDelete: SetNull)
   verification_source VerificationSource?
   created_at          DateTime              @default(now())
+  expires_at          DateTime?
   updated_at          DateTime              @updatedAt
   user                User?                 @relation(fields: [userId], references: [id])
   userId              Int?
+  guest_id            String?
+  ip_address          String?
   refundRequests      RefundRequest[]
+  webhookEvents       PaymentWebhookEvent[]
 
+  @@unique([store_id, U_key])
+  @@unique([provider_config_id, provider_reference])
   @@index([order_id, status])
-  @@index([provider_config_id, provider_reference])
   @@index([order_id])
   @@index([store_id])
 }
@@ -270,6 +277,8 @@ model PaymentWebhookEvent {
   provider_config    StorePaymentProvider @relation(fields: [provider_config_id], references: [id])
   event_id           String
   event_type         String
+  payment_id         Int?
+  payment            Payment?             @relation(fields: [payment_id], references: [id])
   status             WebhookStatus        @default(RECEIVED)
   payload            Json
   received_at        DateTime             @default(now())
@@ -613,6 +622,8 @@ enum Status {
   PENDING
   FAILED
   SUCCESSFUL
+  EXPIRED
+  REQUIRES_RECONCILATION
   REFUNDED
   AWAITING_VERIFICATION
 }
