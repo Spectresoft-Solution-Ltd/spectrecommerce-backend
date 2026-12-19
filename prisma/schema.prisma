@@ -87,6 +87,7 @@ model Category {
   products   Product[]
 
   @@unique([store_id, slug])
+  @@unique([id, store_id])
 }
 
 model Product {
@@ -168,6 +169,8 @@ model Orders {
 
   shipping_state       String?
   shipping_zone_name   String?
+  shipping_country     String?
+  shipping_city        String?
   shipping_area        String?
   inventoryReservation InventoryReservation?
 
@@ -380,16 +383,61 @@ model StoreDomain {
   created_at DateTime @default(now())
 }
 
+model Country {
+  code String  @id @db.VarChar(2) // ISO 3166-1 alpha-2
+  iso3 String? @unique @db.VarChar(3)
+  name String
+
+  locations LocationNode[]
+  zones     StoreShippingZone[]
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+}
+
+model LocationNode {
+  id           String  @id @default(cuid())
+  country_code String  @db.VarChar(2)
+  parent_id    String?
+
+  name String
+  code String?
+  type String
+
+  external_id String?
+  source      String?
+
+  country Country @relation(fields: [country_code], references: [code])
+
+  parent   LocationNode?  @relation("LocationTree", fields: [parent_id], references: [id], onDelete: Restrict)
+  children LocationNode[] @relation("LocationTree")
+
+  shippingZones StoreShippingZone[] @relation("ShippingZoneRegion")
+  shippingAreas StoreShippingArea[] @relation("ShippingAreaLocation")
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([country_code, source, external_id])
+  @@index([country_code, parent_id])
+  @@index([parent_id])
+}
+
 model StoreShippingZone {
-  id       Int @id @default(autoincrement())
-  store_id Int
+  id           Int    @id @default(autoincrement())
+  store_id     Int
+  country_code String @db.VarChar(2)
 
-  name  String
-  state String
-
+  name      String
+  state     String?
+  region_id String?
   is_active Boolean @default(true)
 
   store Store @relation(fields: [store_id], references: [id], onDelete: Cascade)
+
+  country Country @relation(fields: [country_code], references: [code])
+
+  region LocationNode? @relation("ShippingZoneRegion", fields: [region_id], references: [id], onDelete: SetNull)
 
   areas  StoreShippingArea[]
   rates  StoreShippingRate[]
@@ -398,27 +446,31 @@ model StoreShippingZone {
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
-  @@unique([store_id, state, name])
-  @@unique([id, store_id, state])
   @@unique([id, store_id])
-  @@index([store_id, state, is_active])
+  @@unique([store_id, country_code, name])
+  @@index([store_id, country_code, is_active])
+  @@index([region_id])
 }
 
 model StoreShippingArea {
-  id               Int    @id @default(autoincrement())
+  id               Int @id @default(autoincrement())
   shipping_zone_id Int
   store_id         Int
-  state            String
 
-  name String
+  state       String? // Legacy/display field
+  name        String
+  location_id String?
 
-  shipping_zone StoreShippingZone @relation(fields: [shipping_zone_id, store_id, state], references: [id, store_id, state], onDelete: Cascade)
+  shippingZone StoreShippingZone @relation(fields: [shipping_zone_id, store_id], references: [id, store_id], onDelete: Cascade)
+
+  location LocationNode? @relation("ShippingAreaLocation", fields: [location_id], references: [id], onDelete: SetNull)
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
-  @@unique([store_id, state, name])
-  @@index([shipping_zone_id, store_id, state])
+  @@unique([shipping_zone_id, name])
+  @@index([shipping_zone_id, store_id])
+  @@index([location_id])
 }
 
 model StoreShippingRate {
