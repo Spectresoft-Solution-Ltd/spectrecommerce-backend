@@ -352,6 +352,8 @@ model StorePaymentProvider {
   provider       String
   public_key     String
   secret_key     String // encrypted cipertext
+  api_key        String? // for monnify
+  contract_code  String? // for monnify
   webhook_secret String // encrypted cipertext
   is_enabled     Boolean
   created_at     DateTime              @default(now())
@@ -619,6 +621,7 @@ enum Role {
 }
 
 enum Status {
+  CREATING
   PENDING
   FAILED
   SUCCESSFUL

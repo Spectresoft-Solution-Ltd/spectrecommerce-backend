@@ -15,7 +15,7 @@ const validatePaymentInputs = (
         payment_method: z.discriminatedUnion("name", [
           z.object({
             name: z.literal(PaymentMethods.PROVIDER),
-            provider: z.enum(["paystack", "monnify", "stripe"]),
+            provider: z.enum(["paystack", "monnify", "stripe", "flutterwave"]),
           }),
           z.object({
             name: z.literal(PaymentMethods.BANK_TRANSFER),

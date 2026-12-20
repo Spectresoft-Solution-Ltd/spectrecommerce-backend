@@ -35,3 +35,64 @@ export interface FlutterwaveInitializeResponse {
     link: string;
   };
 }
+
+export interface MonnifyCredentials {
+  apiKey: string;
+  secretKey: string;
+  contractCode: string;
+  baseUrl?: string;
+}
+
+export interface MonnifyAuthResponse {
+  requestSuccessful: boolean;
+  responseMessage: string;
+  responseCode: string;
+  responseBody?: {
+    accessToken: string;
+    expiresIn?: number;
+  };
+}
+
+export interface MonnifyInitializeParams {
+  amount: string;
+  currency: string;
+  customerEmail: string;
+  paymentReference: string;
+  paymentDescription: string;
+  redirectUrl: string;
+  credentials: MonnifyCredentials;
+  customerName?: string;
+  paymentMethods?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface MonnifyInitializeResponse {
+  requestSuccessful: boolean;
+  responseMessage: string;
+  responseCode: string;
+  responseBody?: {
+    transactionReference: string;
+    paymentReference: string;
+    merchantName: string;
+    apiKey: string;
+    enabledPaymentMethod: string[];
+    checkoutUrl: string;
+  };
+}
+
+export interface CachedToken {
+  token: string;
+  expiresAt: number;
+}
+
+export interface StripeInitializeParams {
+  secretKey: string;
+  amount: bigint;
+  currency: string;
+  customerEmail: string;
+  paymentReference: string;
+  paymentDescription: string;
+  successUrl: string;
+  cancelUrl: string;
+  expiresAt?: Date;
+}
