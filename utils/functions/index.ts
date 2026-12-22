@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import type { UploadApiResponse } from "cloudinary";
 import { cloudinary } from "../../lib/cloudinanry.js";
 import { prisma } from "../../lib/prisma.js";
-import { Prisma } from "../../generated/prisma/client.js";
+import { Prisma, Currency } from "../../generated/prisma/client.js";
 import { redis } from "../../lib/redis.js";
 import { AffectedCart } from "../types/cart.js";
 
@@ -104,5 +104,12 @@ export const invalidateCartCache = async (
   } catch (error) {
     console.error("Failed to invalidate cart cache:", error);
     return false;
+  }
+};
+
+export const getCurrency = (currency: Currency) => {
+  if (currency === "DOLLAR") return "USD";
+  else {
+    return "NGN";
   }
 };

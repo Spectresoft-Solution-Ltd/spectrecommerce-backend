@@ -9,12 +9,19 @@ import "dotenv/config";
 import cookieParser from "cookie-parser";
 import { invalidCsrfTokenError } from "./lib/doublecsrf.js";
 import api from "./routes/index.js";
+import paystackRouter from "./routes/webhooks/paystack.js";
 
 const app = express();
 
 app.set("trust proxy", 1);
 
 app.use(cookieParser());
+
+app.use(
+  "/api/webhooks/paystack",
+  express.raw({ type: "application/json" }),
+  paystackRouter,
+);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

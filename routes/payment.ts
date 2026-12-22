@@ -12,8 +12,15 @@ import {
   initializeMonnifyPayment,
   initializeStripePayment,
   isUniqueConstraintError,
+  reconcilePaystackPayment,
 } from "../utils/functions/payment.js";
 import { convertFromMinorUnit } from "../utils/types/index.js";
+import { PaymentReconciliationResult } from "../utils/types/payment.js";
+import {
+  recordSuccessfulPayment,
+  fulfillPaidOrder,
+  failPayment,
+} from "../services/payment/index.js";
 
 const router = Router();
 
@@ -214,6 +221,15 @@ router.post(
         });
       }
 
+      if (payment.status === Status.EXPIRED) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This payment attempt has expired. Please create a new payment attempt.",
+          reference: payment.reference,
+        });
+      }
+
       if (isBankTransfer) {
         return res.status(200).json({
           success: true,
@@ -248,16 +264,260 @@ router.post(
         });
       }
 
-      if (payment.checkout_url) {
-        return res.status(200).json({
-          success: true,
-          message: "Payment already initialized",
+      if (payment.status === Status.REQUIRES_RECONCILATION) {
+        if (!foundPaymentConfiguration) {
+          return res.status(404).json({
+            success: false,
+            message: "Payment provider configuration not found",
+          });
+        }
+
+        if (!foundPaymentConfiguration.is_enabled) {
+          return res.status(409).json({
+            success: false,
+            message: "Payment provider configuration is disabled",
+          });
+        }
+
+        // Claim reconciliation atomically.
+        const reconciliationClaim = await prisma.payment.updateMany({
+          where: {
+            id: payment.id,
+            status: Status.REQUIRES_RECONCILATION,
+          },
           data: {
-            reference: payment.reference,
-            checkout_url: payment.checkout_url,
-            status: payment.status,
+            status: Status.CREATING,
           },
         });
+
+        if (reconciliationClaim.count !== 1) {
+          const latestPayment = await prisma.payment.findUnique({
+            where: { id: payment.id },
+          });
+
+          if (!latestPayment) {
+            return res.status(404).json({
+              success: false,
+              message: "Payment record not found",
+            });
+          }
+
+          if (latestPayment.status === Status.SUCCESSFUL) {
+            return res.status(200).json({
+              success: true,
+              message: "Payment has already been completed",
+              data: {
+                reference: latestPayment.reference,
+                status: latestPayment.status,
+              },
+            });
+          }
+
+          if (latestPayment.checkout_url) {
+            return res.status(200).json({
+              success: true,
+              message: "Payment already initialized",
+              data: {
+                reference: latestPayment.reference,
+                checkout_url: latestPayment.checkout_url,
+                status: latestPayment.status,
+              },
+            });
+          }
+
+          return res.status(202).json({
+            success: true,
+            message: "Payment reconciliation is already in progress",
+            data: {
+              reference: latestPayment.reference,
+              status: latestPayment.status,
+            },
+          });
+        }
+
+        try {
+          let reconciliation: PaymentReconciliationResult;
+
+          switch (providerName) {
+            case "paystack": {
+              reconciliation = await reconcilePaystackPayment({
+                email: foundOrder.shipping_mail,
+                payment,
+                providerConfig: foundPaymentConfiguration,
+                callbackUrl: "google.com",
+              });
+              break;
+            }
+
+            // case "flutterwave": {
+            //   reconciliation = await reconcileFlutterwavePayment({
+            //     payment,
+            //     order: foundOrder,
+            //     providerConfig: foundPaymentConfiguration,
+            //   });
+            //   break;
+            // }
+
+            // case "monnify": {
+            //   reconciliation = await reconcileMonnifyPayment({
+            //     payment,
+            //     order: foundOrder,
+            //     providerConfig: foundPaymentConfiguration,
+            //   });
+            //   break;
+            // }
+
+            // case "stripe": {
+            //   reconciliation = await reconcileStripePayment({
+            //     payment,
+            //     order: foundOrder,
+            //     providerConfig: foundPaymentConfiguration,
+            //   });
+            //   break;
+            // }
+
+            default:
+              throw new Error("Unsupported payment provider");
+          }
+
+          switch (reconciliation.outcome) {
+            case "SUCCESSFUL": {
+              const receiptResult = await recordSuccessfulPayment({
+                paymentId: payment.id,
+                transaction: reconciliation.transaction,
+              });
+
+              if (receiptResult !== "LATE_SUCCESS_AFTER_REFUND") {
+                await fulfillPaidOrder(payment.id);
+              }
+
+              return res.status(200).json({
+                success: true,
+                message: "Payment successfully reconciled",
+                data: {
+                  reference: payment.reference,
+                  status:
+                    receiptResult === "LATE_SUCCESS_AFTER_REFUND"
+                      ? Status.REFUNDED
+                      : Status.SUCCESSFUL,
+                },
+              });
+            }
+
+            case "INITIALIZED": {
+              const updatedPayment = await prisma.payment.update({
+                where: { id: payment.id },
+                data: {
+                  checkout_url: reconciliation.checkout_url,
+                  provider_reference: reconciliation.provider_reference,
+                  status: Status.PENDING,
+                },
+              });
+
+              return res.status(200).json({
+                success: true,
+                message: `${providerName} payment initialization recovered`,
+                data: {
+                  reference: updatedPayment.reference,
+                  checkout_url: updatedPayment.checkout_url,
+                  status: updatedPayment.status,
+                },
+              });
+            }
+
+            case "FAILED": {
+              await failPayment({
+                paymentId: payment.id,
+                targetStatus: Status.FAILED,
+              });
+
+              return res.status(409).json({
+                success: false,
+                message: "Payment provider confirmed that the payment failed",
+                data: {
+                  reference: payment.reference,
+                  status: Status.FAILED,
+                },
+              });
+            }
+
+            case "EXPIRED": {
+              return res.status(409).json({
+                success: false,
+                message: "Payment has expired",
+                data: {
+                  reference: payment.reference,
+                  status: Status.EXPIRED,
+                },
+              });
+            }
+
+            case "PENDING": {
+              await prisma.payment.updateMany({
+                where: {
+                  id: payment.id,
+                  status: Status.CREATING,
+                },
+                data: {
+                  status: Status.REQUIRES_RECONCILATION,
+                },
+              });
+
+              return res.status(202).json({
+                success: true,
+                message: "Payment is still pending provider confirmation",
+                data: {
+                  reference: payment.reference,
+                  status: Status.REQUIRES_RECONCILATION,
+                },
+              });
+            }
+
+            case "NOT_FOUND": {
+              await prisma.payment.updateMany({
+                where: {
+                  id: payment.id,
+                  status: Status.CREATING,
+                },
+                data: {
+                  status: Status.REQUIRES_RECONCILATION,
+                },
+              });
+
+              return res.status(202).json({
+                success: true,
+                message:
+                  "Payment could not be found by the provider. It remains under reconciliation.",
+                data: {
+                  reference: payment.reference,
+                  status: Status.REQUIRES_RECONCILATION,
+                },
+              });
+            }
+          }
+        } catch (error) {
+          console.error(`${providerName} reconciliation failed:`, error);
+
+          await prisma.payment.updateMany({
+            where: {
+              id: payment.id,
+              status: Status.CREATING,
+            },
+            data: {
+              status: Status.REQUIRES_RECONCILATION,
+            },
+          });
+
+          return res.status(202).json({
+            success: true,
+            message:
+              "Payment reconciliation could not be completed. You can safely retry later.",
+            data: {
+              reference: payment.reference,
+              status: Status.REQUIRES_RECONCILATION,
+            },
+          });
+        }
       }
 
       if (payment.status === Status.CREATING) {
@@ -271,13 +531,25 @@ router.post(
         });
       }
 
-      if (payment.status === Status.REQUIRES_RECONCILATION) {
-        return res.status(202).json({
+      if (payment.status === Status.PENDING && payment.checkout_url) {
+        return res.status(200).json({
           success: true,
-          message:
-            "Payment initialization requires reconciliation. Please retry shortly.",
+          message: "Payment already initialized",
           data: {
             reference: payment.reference,
+            checkout_url: payment.checkout_url,
+            status: payment.status,
+          },
+        });
+      }
+
+      if (payment.checkout_url) {
+        return res.status(200).json({
+          success: true,
+          message: "Payment already initialized",
+          data: {
+            reference: payment.reference,
+            checkout_url: payment.checkout_url,
             status: payment.status,
           },
         });
@@ -422,15 +694,48 @@ router.post(
           throw new Error("Unsupported payment provider");
         }
 
-        const updatedPayment = await prisma.payment.update({
+        const initialized = await prisma.payment.updateMany({
           where: {
             id: payment.id,
+            status: Status.CREATING,
           },
           data: {
             checkout_url: checkoutUrl,
             provider_reference: providerReference,
             status: Status.PENDING,
           },
+        });
+
+        if (initialized.count !== 1) {
+          /*
+           * The provider may have initialized the transaction, but the local
+           * payment changed while the request was running.
+           *
+           * Do not overwrite the newer state. Leave provider reconciliation
+           * to determine what happened.
+           */
+          await prisma.payment.updateMany({
+            where: {
+              id: payment.id,
+              status: Status.EXPIRED,
+            },
+            data: {
+              status: Status.REQUIRES_RECONCILATION,
+            },
+          });
+
+          return res.status(202).json({
+            success: true,
+            message: "Provider initialization requires reconciliation",
+            data: {
+              reference: payment.reference,
+              status: Status.REQUIRES_RECONCILATION,
+            },
+          });
+        }
+
+        const updatedPayment = await prisma.payment.findUniqueOrThrow({
+          where: { id: payment.id },
         });
 
         return res.status(200).json({

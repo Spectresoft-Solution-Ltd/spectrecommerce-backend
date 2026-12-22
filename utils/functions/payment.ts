@@ -9,8 +9,250 @@ import {
   MonnifyInitializeParams,
   MonnifyInitializeResponse,
   StripeInitializeParams,
+  PaystackVerifyResponse,
+  PaymentReconciliationResult,
 } from "../types/payment.js";
 import Stripe from "stripe";
+import crypto from "node:crypto";
+import { getCurrency } from "./index.js";
+import { decryptData } from "../algorithm/index.js";
+import { Currency, Status } from "../../generated/prisma/enums.js";
+import { failPayment } from "../../services/payment/index.js";
+
+export class PaystackVerifyError extends Error {
+  constructor(
+    message: string,
+    public readonly httpStatus?: number,
+  ) {
+    super(message);
+    this.name = "PaystackVerifyError";
+  }
+}
+
+export const verifyPaystackTransaction = async ({
+  reference,
+  secretKey,
+}: {
+  reference: string;
+  secretKey: string;
+}) => {
+  const response = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+      },
+      signal: AbortSignal.timeout(15000),
+    },
+  );
+
+  const result = (await response.json()) as PaystackVerifyResponse;
+
+  if (!response.ok || !result.status || !result.data) {
+    throw new PaystackVerifyError(
+      result.message || "Unable to verify Paystack transaction",
+      response.status,
+    );
+  }
+
+  return result.data;
+};
+
+export const verifyPaystackWebhookSignature = ({
+  rawBody,
+  paystackSignature,
+  legacySignature,
+  webhookSecret,
+  secretKey,
+}: {
+  rawBody: Buffer;
+  paystackSignature?: string;
+  legacySignature?: string;
+  webhookSecret: string;
+  secretKey: string;
+}): boolean => {
+  if (!Buffer.isBuffer(rawBody)) return false;
+
+  // Prefer the newer Paystack-Signature header.
+  if (paystackSignature) {
+    let timestamp: string | undefined;
+    const signatures: string[] = [];
+
+    for (const part of paystackSignature.split(",")) {
+      const separator = part.indexOf("=");
+
+      if (separator === -1) continue;
+
+      const key = part.slice(0, separator).trim();
+      const value = part.slice(separator + 1).trim();
+
+      if (key === "t") {
+        if (timestamp !== undefined || !/^\d+$/.test(value)) {
+          return false;
+        }
+
+        timestamp = value;
+      }
+
+      if (key === "v1") {
+        const colon = value.indexOf(":");
+
+        if (colon === -1) continue;
+
+        signatures.push(value.slice(colon + 1));
+      }
+    }
+
+    if (!timestamp || !signatures.length) return false;
+
+    const timestampSeconds = Number(timestamp);
+    const now = Math.floor(Date.now() / 1000);
+
+    if (
+      !Number.isSafeInteger(timestampSeconds) ||
+      Math.abs(now - timestampSeconds) > 300
+    ) {
+      return false;
+    }
+
+    const expected = crypto
+      .createHmac("sha512", webhookSecret)
+      .update(`${timestamp}.`)
+      .update(rawBody)
+      .digest();
+
+    return signatures.some((signature) => {
+      if (!/^[0-9a-f]{128}$/.test(signature)) return false;
+
+      return crypto.timingSafeEqual(expected, Buffer.from(signature, "hex"));
+    });
+  }
+
+  // Legacy X-Paystack-Signature.
+  if (legacySignature && /^[0-9a-f]{128}$/i.test(legacySignature)) {
+    const expected = crypto
+      .createHmac("sha512", secretKey)
+      .update(rawBody)
+      .digest();
+
+    return crypto.timingSafeEqual(
+      expected,
+      Buffer.from(legacySignature, "hex"),
+    );
+  }
+
+  return false;
+};
+
+export const reconcilePaystackPayment = async ({
+  email,
+  payment,
+  providerConfig,
+  callbackUrl,
+}: {
+  email: string;
+  payment: {
+    id: number;
+    reference: string;
+    amount: bigint;
+    currency: Currency;
+    status: Status;
+    checkout_url: string | null;
+    expires_at: Date | null;
+  };
+  providerConfig: {
+    secret_key: string;
+  };
+  callbackUrl: string;
+}): Promise<PaymentReconciliationResult> => {
+  const secretKey = decryptData(providerConfig.secret_key);
+
+  const expirePayment = async () => {
+    await failPayment({
+      paymentId: payment.id,
+      targetStatus: Status.EXPIRED,
+    });
+
+    return {
+      outcome: "EXPIRED",
+    } as const;
+  };
+
+  try {
+    const transaction = await verifyPaystackTransaction({
+      reference: payment.reference,
+      secretKey,
+    });
+
+    if (
+      transaction.reference !== payment.reference ||
+      !Number.isSafeInteger(Number(payment.amount)) ||
+      !Number.isSafeInteger(transaction.amount) ||
+      transaction.amount !== Number(payment.amount) ||
+      transaction.currency !== getCurrency(payment.currency)
+    ) {
+      throw new Error("Verified Paystack transaction does not match payment");
+    }
+
+    // Provider-confirmed success always takes priority over local expiry.
+    if (transaction.status === "success") {
+      return {
+        outcome: "SUCCESSFUL",
+        provider_reference: String(transaction.id),
+        paid_at: transaction.paid_at ? new Date(transaction.paid_at) : null,
+        transaction,
+      };
+    }
+
+    if (transaction.status === "failed") {
+      return {
+        outcome: "FAILED",
+      };
+    }
+
+    /*
+     * Paystack may report abandoned or another non-final status.
+     * Do not mark those failed immediately.
+     * Only expire once the local payment lifetime has passed.
+     */
+    if (payment.expires_at && payment.expires_at.getTime() <= Date.now()) {
+      return expirePayment();
+    }
+
+    return {
+      outcome: "PENDING",
+    };
+  } catch (error) {
+    // Only a definitive 404 allows us to consider reinitialization.
+    if (!(error instanceof PaystackVerifyError) || error.httpStatus !== 404) {
+      throw error;
+    }
+  }
+
+  /*
+   * The provider definitively cannot find the original transaction.
+   * Do not initialize another transaction for an already-expired payment.
+   */
+  if (payment.expires_at && payment.expires_at.getTime() <= Date.now()) {
+    return expirePayment();
+  }
+
+  const initialization = await initializePaystackPayment({
+    email,
+    amount: payment.amount,
+    reference: payment.reference,
+    secretKey,
+    currency: getCurrency(payment.currency),
+    callbackUrl,
+  });
+
+  return {
+    outcome: "INITIALIZED",
+    checkout_url: initialization.authorization_url,
+    provider_reference: initialization.reference,
+  };
+};
 
 // paystack initialization helper
 export const initializePaystackPayment = async ({

@@ -232,37 +232,43 @@ model InventoryReservationItem {
 }
 
 model Payment {
-  id                  Int                   @id @default(autoincrement())
-  order_id            Int
-  order               Orders                @relation(fields: [order_id], references: [id])
-  provider_config_id  Int?
-  provider            StorePaymentProvider? @relation(fields: [provider_config_id], references: [id])
-  store_id            Int
-  store               Store                 @relation(fields: [store_id], references: [id])
-  reference           String                @unique
-  U_key               String?
-  checkout_url        String?
-  provider_reference  String?
-  payment_method      PaymentMethods
-  amount              BigInt
-  currency            Currency
-  status              Status                @default(PENDING)
-  paid_at             DateTime?
-  submitted_at        DateTime?
-  proof_url           String?
-  verified_at         DateTime?
-  verified_by_user_id Int?
-  verified_by_user    User?                 @relation("PaymentVerifier", fields: [verified_by_user_id], references: [id], onDelete: SetNull)
-  verification_source VerificationSource?
-  created_at          DateTime              @default(now())
-  expires_at          DateTime?
-  updated_at          DateTime              @updatedAt
-  user                User?                 @relation(fields: [userId], references: [id])
-  userId              Int?
-  guest_id            String?
-  ip_address          String?
-  refundRequests      RefundRequest[]
-  webhookEvents       PaymentWebhookEvent[]
+  id                              Int                      @id @default(autoincrement())
+  order_id                        Int
+  order                           Orders                   @relation(fields: [order_id], references: [id])
+  provider_config_id              Int?
+  provider                        StorePaymentProvider?    @relation(fields: [provider_config_id], references: [id])
+  store_id                        Int
+  store                           Store                    @relation(fields: [store_id], references: [id])
+  reference                       String                   @unique
+  U_key                           String?
+  checkout_url                    String?
+  provider_reference              String?
+  payment_method                  PaymentMethods
+  amount                          BigInt
+  currency                        Currency
+  status                          Status                   @default(PENDING)
+  paid_at                         DateTime?
+  submitted_at                    DateTime?
+  proof_url                       String?
+  verified_at                     DateTime?
+  verified_by_user_id             Int?
+  verified_by_user                User?                    @relation("PaymentVerifier", fields: [verified_by_user_id], references: [id], onDelete: SetNull)
+  verification_source             VerificationSource?
+  created_at                      DateTime                 @default(now())
+  expires_at                      DateTime?
+  updated_at                      DateTime                 @updatedAt
+  user                            User?                    @relation(fields: [userId], references: [id])
+  userId                          Int?
+  guest_id                        String?
+  ip_address                      String?
+  fulfillment_status              PaymentFulfillmentStatus @default(PENDING)
+  needs_refund                    Boolean                  @default(false)
+  refund_reason                   String?
+  late_success_detected           Boolean                  @default(false)
+  late_success_at                 DateTime?
+  late_success_provider_reference String?
+  refundRequests                  RefundRequest[]
+  webhookEvents                   PaymentWebhookEvent[]
 
   @@unique([store_id, U_key])
   @@unique([provider_config_id, provider_reference])
@@ -272,19 +278,20 @@ model Payment {
 }
 
 model PaymentWebhookEvent {
-  id                 Int                  @id @default(autoincrement())
-  provider_config_id Int
-  provider_config    StorePaymentProvider @relation(fields: [provider_config_id], references: [id])
-  event_id           String
-  event_type         String
-  payment_id         Int?
-  payment            Payment?             @relation(fields: [payment_id], references: [id])
-  status             WebhookStatus        @default(RECEIVED)
-  payload            Json
-  received_at        DateTime             @default(now())
-  processed_at       DateTime?
-  failure_reason     String?
-  attempts           Int                  @default(0)
+  id                    Int                  @id @default(autoincrement())
+  provider_config_id    Int
+  provider_config       StorePaymentProvider @relation(fields: [provider_config_id], references: [id])
+  event_id              String
+  event_type            String
+  payment_id            Int?
+  payment               Payment?             @relation(fields: [payment_id], references: [id])
+  status                WebhookStatus        @default(RECEIVED)
+  payload               Json
+  received_at           DateTime             @default(now())
+  processing_started_at DateTime?
+  processed_at          DateTime?
+  failure_reason        String?
+  attempts              Int                  @default(0)
 
   @@unique([provider_config_id, event_id])
   @@index([status, received_at])
@@ -638,6 +645,12 @@ enum InventoryReservationStatus {
   RELEASED
 }
 
+enum PaymentFulfillmentStatus {
+  PENDING
+  COMPLETED
+  ON_HOLD
+}
+
 enum OrderStatus {
   PENDING
   CONFIRMED
@@ -645,6 +658,7 @@ enum OrderStatus {
   SHIPPED
   DELIVERED
   CANCELLED
+  ON_HOLD
 }
 
 enum Currency {

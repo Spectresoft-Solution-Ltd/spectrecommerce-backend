@@ -7,6 +7,21 @@ export interface PaystackInitializeParams {
   callbackUrl?: string;
 }
 
+export interface PaystackVerifyResponse {
+  status: boolean;
+  message: string;
+  data?: {
+    id: number;
+    status: string;
+    reference: string;
+    amount: number;
+    currency: string;
+    paid_at?: string | null;
+    transaction_date?: string;
+    gateway_response?: string;
+  };
+}
+
 export interface PaystackInitializeResponse {
   status: boolean;
   message: string;
@@ -96,3 +111,45 @@ export interface StripeInitializeParams {
   cancelUrl: string;
   expiresAt?: Date;
 }
+
+export type PaymentReconciliationResult =
+  | {
+      outcome: "SUCCESSFUL";
+      provider_reference: string | null;
+      paid_at: Date | null;
+      transaction: PaystackVerifiedTransaction;
+    }
+  | {
+      outcome: "INITIALIZED";
+      checkout_url: string;
+      provider_reference: string | null;
+    }
+  | { outcome: "FAILED" }
+  | { outcome: "EXPIRED" }
+  | { outcome: "PENDING" }
+  | { outcome: "NOT_FOUND" };
+
+export type PaymentCompletionResult =
+  "COMPLETED" | "ALREADY_COMPLETED" | "INVENTORY_UNAVAILABLE";
+
+export interface PaystackWebhookPayload {
+  event: string;
+  data: {
+    id?: number;
+    reference?: string;
+    status?: string;
+    amount?: number;
+    currency?: string;
+  };
+}
+
+export type PaystackVerifiedTransaction = {
+  id: number;
+  reference: string;
+  amount: number;
+  currency: string;
+  status: string;
+  paid_at?: string | null;
+};
+
+export type PaymentFailureStatus = "FAILED" | "EXPIRED";
