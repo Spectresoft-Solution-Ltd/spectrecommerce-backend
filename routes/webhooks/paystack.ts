@@ -83,6 +83,13 @@ router.post(
         });
       }
 
+      if (event.event === "ping") {
+        return res.status(200).json({
+          success: true,
+          message: "Webhook endpoint is active",
+        });
+      }
+
       if (
         typeof event.event !== "string" ||
         !event.data ||

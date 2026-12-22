@@ -353,20 +353,23 @@ model StoreMembership {
 }
 
 model StorePaymentProvider {
-  id             Int                   @id @default(autoincrement())
-  store_id       Int
-  store          Store                 @relation(fields: [store_id], references: [id])
-  provider       String
-  public_key     String
-  secret_key     String // encrypted cipertext
-  api_key        String? // for monnify
-  contract_code  String? // for monnify
-  webhook_secret String // encrypted cipertext
-  is_enabled     Boolean
-  created_at     DateTime              @default(now())
-  updated_at     DateTime              @updatedAt
-  payments       Payment[]
-  webhook_events PaymentWebhookEvent[]
+  id                    Int                   @id @default(autoincrement())
+  store_id              Int
+  store                 Store                 @relation(fields: [store_id], references: [id])
+  provider              String
+  public_key            String
+  secret_key            String // encrypted cipertext
+  api_key               String? // for monnify
+  contract_code         String? // for monnify
+  webhook_secret        String // encrypted cipertext
+  webhook_url           String?
+  webhook_endpoint_code String?
+  webhook_verified_at   DateTime?
+  is_enabled            Boolean
+  created_at            DateTime              @default(now())
+  updated_at            DateTime              @updatedAt
+  payments              Payment[]
+  webhook_events        PaymentWebhookEvent[]
 
   @@unique([store_id, provider])
 }

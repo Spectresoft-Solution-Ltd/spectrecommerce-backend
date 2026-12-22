@@ -5,6 +5,7 @@ import storeRouter from "./store.js";
 import productRouter from "./products.js";
 import cartRouter from "./cart.js";
 import locationRouter from "./locations.js";
+import payStackRouter from "./validate_paystack_credentials.js";
 
 const api = Router();
 
@@ -14,5 +15,6 @@ api.use(storeRouter);
 api.use(productRouter);
 api.use(cartRouter);
 api.use(locationRouter);
+api.use(payStackRouter);
 
 export default api;

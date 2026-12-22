@@ -29,6 +29,155 @@ export class PaystackVerifyError extends Error {
   }
 }
 
+const PAYSTACK_API_BASE_URL = "https://api.paystack.co";
+
+type PaystackApiResponse<T> = {
+  status: boolean;
+  message: string;
+  data: T;
+};
+
+export class PaystackApiError extends Error {
+  constructor(
+    message: string,
+    public readonly httpStatus: number | null,
+    public readonly responseBody?: unknown,
+  ) {
+    super(message);
+    this.name = "PaystackApiError";
+  }
+}
+
+type PaystackWebhookEndpoint = {
+  webhook_url_code: string;
+  name: string;
+  webhook_url: string;
+  enabled: boolean;
+  events: string[];
+  event_count: number;
+};
+
+type PaystackPingResult = {
+  ok: boolean;
+  http_status: number | null;
+  latency_ms: number | null;
+};
+
+async function paystackRequest<T>({
+  secretKey,
+  path,
+  method = "GET",
+  body,
+}: {
+  secretKey: string;
+  path: string;
+  method?: "GET" | "POST";
+  body?: Record<string, unknown>;
+}): Promise<PaystackApiResponse<T>> {
+  let response: Response;
+
+  try {
+    response = await fetch(`${PAYSTACK_API_BASE_URL}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new PaystackApiError(
+      error instanceof Error ? error.message : "Unable to reach Paystack",
+      null,
+    );
+  }
+
+  let result: PaystackApiResponse<T>;
+
+  try {
+    result = (await response.json()) as PaystackApiResponse<T>;
+  } catch {
+    throw new PaystackApiError(
+      "Paystack returned an invalid response",
+      response.status,
+    );
+  }
+
+  if (!response.ok || !result.status) {
+    throw new PaystackApiError(
+      result.message || "Paystack API request failed",
+      response.status,
+      result,
+    );
+  }
+
+  return result;
+}
+
+export const validatePaystackCredentials = async (
+  secretKey: string,
+): Promise<{ valid: true }> => {
+  if (!secretKey?.trim()) {
+    throw new Error("Paystack secret key is required");
+  }
+
+  await paystackRequest({
+    secretKey,
+    path: "/integration/webhooks/events-catalog",
+  });
+
+  return { valid: true };
+};
+
+export const createPaystackWebhookEndpoint = async ({
+  secretKey,
+  name,
+  webhookUrl,
+}: {
+  secretKey: string;
+  name: string;
+  webhookUrl: string;
+}): Promise<PaystackWebhookEndpoint> => {
+  const parsedUrl = new URL(webhookUrl);
+
+  if (parsedUrl.protocol !== "https:") {
+    throw new Error("Paystack webhook URL must use HTTPS");
+  }
+
+  const response = await paystackRequest<PaystackWebhookEndpoint>({
+    secretKey,
+    path: "/integration/webhooks/endpoints",
+    method: "POST",
+    body: {
+      name: name.slice(0, 120),
+      url: webhookUrl,
+      events: ["charge.success", "charge.failed"],
+    },
+  });
+
+  return response.data;
+};
+
+export const pingPaystackWebhookEndpoint = async ({
+  secretKey,
+  endpointCode,
+}: {
+  secretKey: string;
+  endpointCode: string;
+}): Promise<PaystackPingResult> => {
+  const response = await paystackRequest<PaystackPingResult>({
+    secretKey,
+    path: `/integration/webhooks/endpoints/${encodeURIComponent(
+      endpointCode,
+    )}/ping`,
+    method: "POST",
+  });
+
+  return response.data;
+};
+
 export const verifyPaystackTransaction = async ({
   reference,
   secretKey,
@@ -211,11 +360,6 @@ export const reconcilePaystackPayment = async ({
       };
     }
 
-    /*
-     * Paystack may report abandoned or another non-final status.
-     * Do not mark those failed immediately.
-     * Only expire once the local payment lifetime has passed.
-     */
     if (payment.expires_at && payment.expires_at.getTime() <= Date.now()) {
       return expirePayment();
     }
@@ -230,10 +374,6 @@ export const reconcilePaystackPayment = async ({
     }
   }
 
-  /*
-   * The provider definitively cannot find the original transaction.
-   * Do not initialize another transaction for an already-expired payment.
-   */
   if (payment.expires_at && payment.expires_at.getTime() <= Date.now()) {
     return expirePayment();
   }
