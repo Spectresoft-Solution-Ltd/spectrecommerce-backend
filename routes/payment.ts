@@ -9,12 +9,15 @@ import { decryptData, hashIp } from "../utils/algorithm/index.js";
 import {
   initializeFlutterwavePayment,
   initializePaystackPayment,
-  initializeMonnifyPayment,
   initializeStripePayment,
   isUniqueConstraintError,
   reconcilePaystackPayment,
   reconcileFlutterwavePayment,
 } from "../utils/functions/payment.js";
+import {
+  initializeMonnifyPayment,
+  reconcileMonnifyPayment,
+} from "../services/payment/monnify.js";
 import { convertFromMinorUnit } from "../utils/types/index.js";
 import { PaymentReconciliationResult } from "../utils/types/payment.js";
 import {
@@ -360,14 +363,25 @@ router.post(
               break;
             }
 
-            // case "monnify": {
-            //   reconciliation = await reconcileMonnifyPayment({
-            //     payment,
-            //     order: foundOrder,
-            //     providerConfig: foundPaymentConfiguration,
-            //   });
-            //   break;
-            // }
+            case "monnify": {
+              if (
+                !foundPaymentConfiguration.api_key ||
+                !foundPaymentConfiguration.contract_code ||
+                !foundPaymentConfiguration.secret_key
+              ) {
+                throw new Error("Incomplete Monnify provider configuration");
+              }
+
+              reconciliation = await reconcileMonnifyPayment({
+                payment,
+                providerConfig: {
+                  api_key: foundPaymentConfiguration.api_key,
+                  secret_key: foundPaymentConfiguration.secret_key,
+                  contract_code: foundPaymentConfiguration.contract_code,
+                },
+              });
+              break;
+            }
 
             // case "stripe": {
             //   reconciliation = await reconcileStripePayment({

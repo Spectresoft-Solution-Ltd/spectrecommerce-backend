@@ -144,7 +144,7 @@ export interface PaystackWebhookPayload {
 }
 
 export type VerifiedPaymentTransaction = {
-  id: number;
+  id: number | string;
   reference: string;
   amount: number;
   currency: string;
@@ -177,5 +177,32 @@ export class FlutterwaveApiError extends Error {
   ) {
     super(message);
     this.name = "FlutterwaveApiError";
+  }
+}
+
+export type MonnifyVerifiedTransaction = {
+  transactionReference: string;
+  paymentReference: string;
+  paymentStatus: string;
+  amountPaid: string | number;
+  currencyCode: string;
+  paidOn?: string | null;
+};
+
+export type MonnifyQueryResponse = {
+  requestSuccessful: boolean;
+  responseMessage?: string;
+  responseCode?: string;
+  responseBody?: MonnifyVerifiedTransaction;
+};
+
+export class MonnifyApiError extends Error {
+  constructor(
+    message: string,
+    public readonly httpStatus: number | null,
+    public readonly responseCode?: string,
+  ) {
+    super(message);
+    this.name = "MonnifyApiError";
   }
 }

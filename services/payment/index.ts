@@ -130,9 +130,11 @@ export const recordSuccessfulPayment = async ({
     throw new Error("Paystack transaction is not successful");
   }
 
+  const transactionId = Number(transaction.id);
+
   if (
     !Number.isSafeInteger(transaction.id) ||
-    transaction.id <= 0 ||
+    transactionId <= 0 ||
     !Number.isSafeInteger(transaction.amount)
   ) {
     throw new Error("Invalid Paystack transaction details");
