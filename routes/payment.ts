@@ -6,18 +6,20 @@ import { prisma } from "../lib/prisma.js";
 import { randomUUID } from "crypto";
 import { PaymentMethods, Status } from "../generated/prisma/enums.js";
 import { decryptData, hashIp } from "../utils/algorithm/index.js";
+import { isUniqueConstraintError } from "../utils/functions/payment.js";
 import {
-  initializeFlutterwavePayment,
-  initializePaystackPayment,
-  initializeStripePayment,
-  isUniqueConstraintError,
-  reconcilePaystackPayment,
   reconcileFlutterwavePayment,
-} from "../utils/functions/payment.js";
+  initializeFlutterwavePayment,
+} from "../services/payment/flutterwave.js";
+import {
+  initializePaystackPayment,
+  reconcilePaystackPayment,
+} from "../services/payment/paystack.js";
 import {
   initializeMonnifyPayment,
   reconcileMonnifyPayment,
 } from "../services/payment/monnify.js";
+import { initializeStripePayment } from "../services/payment/stripe.js";
 import { convertFromMinorUnit } from "../utils/types/index.js";
 import { PaymentReconciliationResult } from "../utils/types/payment.js";
 import {

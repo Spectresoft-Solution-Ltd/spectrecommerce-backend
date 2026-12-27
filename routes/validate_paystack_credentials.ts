@@ -2,13 +2,13 @@ import { Router, type Request, type Response } from "express";
 import { prisma } from "../lib/prisma.js";
 import { decryptData } from "../utils/algorithm/index.js";
 import {
-  createPaystackWebhookEndpoint,
-  validatePaystackCredentials,
   pingPaystackWebhookEndpoint,
-  PaystackApiError,
-} from "../utils/functions/payment.js";
+  validatePaystackCredentials,
+  createPaystackWebhookEndpoint,
+} from "../services/payment/paystack.js";
 import { authenticateAndVerifyCsrf } from "../middleware/auth.js";
 import { requireStorePermission } from "../middleware/store.js";
+import { PaystackApiError } from "../utils/types/payment.js";
 
 const router = Router();
 

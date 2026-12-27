@@ -2,7 +2,6 @@ import { Router, type Request, type Response } from "express";
 import { prisma } from "../../lib/prisma.js";
 import { decryptData } from "../../utils/algorithm/index.js";
 import {
-  verifyPaystackTransaction,
   verifyPaystackWebhookSignature,
   isUniqueConstraintError,
 } from "../../utils/functions/payment.js";
@@ -14,6 +13,7 @@ import {
   failPayment,
 } from "../../services/payment/index.js";
 import { PaystackWebhookPayload } from "../../utils/types/payment.js";
+import { verifyPaystackTransaction } from "../../services/payment/paystack.js";
 
 const router = Router();
 

@@ -1,3 +1,45 @@
+export class PaystackVerifyError extends Error {
+  constructor(
+    message: string,
+    public readonly httpStatus?: number,
+  ) {
+    super(message);
+    this.name = "PaystackVerifyError";
+  }
+}
+
+export type PaystackApiResponse<T> = {
+  status: boolean;
+  message: string;
+  data: T;
+};
+
+export class PaystackApiError extends Error {
+  constructor(
+    message: string,
+    public readonly httpStatus: number | null,
+    public readonly responseBody?: unknown,
+  ) {
+    super(message);
+    this.name = "PaystackApiError";
+  }
+}
+
+export type PaystackWebhookEndpoint = {
+  webhook_url_code: string;
+  name: string;
+  webhook_url: string;
+  enabled: boolean;
+  events: string[];
+  event_count: number;
+};
+
+export type PaystackPingResult = {
+  ok: boolean;
+  http_status: number | null;
+  latency_ms: number | null;
+};
+
 export interface PaystackInitializeParams {
   email: string;
   amount: bigint;

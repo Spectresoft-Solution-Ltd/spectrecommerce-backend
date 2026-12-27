@@ -2,10 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { timingSafeEqual } from "node:crypto";
 import { prisma } from "../../lib/prisma.js";
 import { decryptData } from "../../utils/algorithm/index.js";
-import {
-  verifyFlutterwaveTransaction,
-  isUniqueConstraintError,
-} from "../../utils/functions/payment.js";
+import { isUniqueConstraintError } from "../../utils/functions/payment.js";
 import { WebhookStatus } from "../../generated/prisma/enums.js";
 import { getCurrency } from "../../utils/functions/index.js";
 import {
@@ -14,6 +11,7 @@ import {
   failPayment,
 } from "../../services/payment/index.js";
 import { convertToMinorUnit } from "../../utils/types/index.js";
+import { verifyFlutterwaveTransaction } from "../../services/payment/flutterwave.js";
 
 const router = Router();
 
