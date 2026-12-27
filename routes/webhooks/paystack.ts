@@ -264,7 +264,14 @@ router.post(
 
         const receiptResult = await recordSuccessfulPayment({
           paymentId: payment.id,
-          transaction: verified,
+          transaction: {
+            id: verified.id,
+            status: "success",
+            reference: verified.reference,
+            amount: verified.amount,
+            currency: verified.currency,
+            paid_at: verified.paid_at ?? null,
+          },
         });
 
         if (receiptResult !== "LATE_SUCCESS_AFTER_REFUND") {
@@ -278,7 +285,14 @@ router.post(
         if (verified.status === "success") {
           const receiptResult = await recordSuccessfulPayment({
             paymentId: payment.id,
-            transaction: verified,
+            transaction: {
+              id: verified.id,
+              status: "success",
+              reference: verified.reference,
+              amount: verified.amount,
+              currency: verified.currency,
+              paid_at: verified.paid_at ?? null,
+            },
           });
 
           if (receiptResult !== "LATE_SUCCESS_AFTER_REFUND") {

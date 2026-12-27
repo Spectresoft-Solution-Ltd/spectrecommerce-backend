@@ -9,7 +9,7 @@ import {
 import { getCurrency } from "../../utils/functions/index.js";
 import {
   PaymentFailureStatus,
-  PaystackVerifiedTransaction,
+  VerifiedPaymentTransaction,
 } from "../../utils/types/payment.js";
 
 export const failPayment = async ({
@@ -124,7 +124,7 @@ export const recordSuccessfulPayment = async ({
   transaction,
 }: {
   paymentId: number;
-  transaction: PaystackVerifiedTransaction;
+  transaction: VerifiedPaymentTransaction;
 }): Promise<RecordPaymentResult> => {
   if (transaction.status !== "success") {
     throw new Error("Paystack transaction is not successful");

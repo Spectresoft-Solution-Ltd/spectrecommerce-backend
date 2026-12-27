@@ -45,10 +45,10 @@ router.post(
         },
       });
 
-      if (!providerConfig?.secret_key) {
+      if (!providerConfig?.secret_key || !providerConfig?.public_key) {
         return res.status(404).json({
           success: false,
-          message: "Paystack secret key has not been provided",
+          message: "Public or secret key has not been provided",
         });
       }
 
@@ -91,7 +91,7 @@ router.post(
       }
 
       const webhookUrl = new URL(
-        `/paystack/webhook/${providerConfig.id}`,
+        `/webhooks/paystack/${providerConfig.id}`,
         publicApiUrl,
       ).toString();
 

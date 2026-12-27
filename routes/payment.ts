@@ -13,6 +13,7 @@ import {
   initializeStripePayment,
   isUniqueConstraintError,
   reconcilePaystackPayment,
+  reconcileFlutterwavePayment,
 } from "../utils/functions/payment.js";
 import { convertFromMinorUnit } from "../utils/types/index.js";
 import { PaymentReconciliationResult } from "../utils/types/payment.js";
@@ -349,14 +350,15 @@ router.post(
               break;
             }
 
-            // case "flutterwave": {
-            //   reconciliation = await reconcileFlutterwavePayment({
-            //     payment,
-            //     order: foundOrder,
-            //     providerConfig: foundPaymentConfiguration,
-            //   });
-            //   break;
-            // }
+            case "flutterwave": {
+              reconciliation = await reconcileFlutterwavePayment({
+                email: foundOrder.shipping_mail,
+                payment,
+                providerConfig: foundPaymentConfiguration,
+                callbackUrl: "google.com",
+              });
+              break;
+            }
 
             // case "monnify": {
             //   reconciliation = await reconcileMonnifyPayment({

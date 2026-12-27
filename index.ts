@@ -10,6 +10,7 @@ import cookieParser from "cookie-parser";
 import { invalidCsrfTokenError } from "./lib/doublecsrf.js";
 import api from "./routes/index.js";
 import paystackRouter from "./routes/webhooks/paystack.js";
+import flutterwaveRouter from "./routes/webhooks/flutterwave.js";
 
 const app = express();
 
@@ -18,10 +19,12 @@ app.set("trust proxy", 1);
 app.use(cookieParser());
 
 app.use(
-  "/api/webhooks/paystack",
+  "/webhooks/paystack",
   express.raw({ type: "application/json" }),
   paystackRouter,
 );
+
+app.use("/webhooks/flutterwave", express.json(), flutterwaveRouter);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

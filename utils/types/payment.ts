@@ -117,7 +117,7 @@ export type PaymentReconciliationResult =
       outcome: "SUCCESSFUL";
       provider_reference: string | null;
       paid_at: Date | null;
-      transaction: PaystackVerifiedTransaction;
+      transaction: VerifiedPaymentTransaction;
     }
   | {
       outcome: "INITIALIZED";
@@ -143,13 +143,39 @@ export interface PaystackWebhookPayload {
   };
 }
 
-export type PaystackVerifiedTransaction = {
+export type VerifiedPaymentTransaction = {
   id: number;
   reference: string;
   amount: number;
   currency: string;
-  status: string;
+  status: "success";
   paid_at?: string | null;
 };
 
 export type PaymentFailureStatus = "FAILED" | "EXPIRED";
+
+export type FlutterwaveVerifiedTransaction = {
+  id: number;
+  tx_ref: string;
+  status: string;
+  amount: number | string;
+  currency: string;
+  created_at?: string;
+  flw_ref?: string;
+};
+
+export type FlutterwaveApiResponse<T> = {
+  status: "success" | "error";
+  message: string;
+  data: T;
+};
+
+export class FlutterwaveApiError extends Error {
+  constructor(
+    message: string,
+    public readonly httpStatus: number | null,
+  ) {
+    super(message);
+    this.name = "FlutterwaveApiError";
+  }
+}

@@ -6,6 +6,7 @@ import productRouter from "./products.js";
 import cartRouter from "./cart.js";
 import locationRouter from "./locations.js";
 import payStackRouter from "./validate_paystack_credentials.js";
+import flutterwaveRouter from "./validate_flutterwave_credentials.js";
 
 const api = Router();
 
@@ -16,5 +17,6 @@ api.use(productRouter);
 api.use(cartRouter);
 api.use(locationRouter);
 api.use(payStackRouter);
+api.use(flutterwaveRouter);
 
 export default api;
