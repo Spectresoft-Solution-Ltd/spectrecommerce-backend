@@ -19,7 +19,10 @@ import {
   initializeMonnifyPayment,
   reconcileMonnifyPayment,
 } from "../services/payment/monnify.js";
-import { initializeStripePayment } from "../services/payment/stripe.js";
+import {
+  initializeStripePayment,
+  reconcileStripePayment,
+} from "../services/payment/stripe.js";
 import { convertFromMinorUnit } from "../utils/types/index.js";
 import { PaymentReconciliationResult } from "../utils/types/payment.js";
 import {
@@ -385,14 +388,13 @@ router.post(
               break;
             }
 
-            // case "stripe": {
-            //   reconciliation = await reconcileStripePayment({
-            //     payment,
-            //     order: foundOrder,
-            //     providerConfig: foundPaymentConfiguration,
-            //   });
-            //   break;
-            // }
+            case "stripe": {
+              reconciliation = await reconcileStripePayment({
+                payment,
+                providerConfig: foundPaymentConfiguration,
+              });
+              break;
+            }
 
             default:
               throw new Error("Unsupported payment provider");
