@@ -1,4 +1,6 @@
+import { Currency } from "../../generated/prisma/enums.js";
 import { decryptData } from "../../utils/algorithm/index.js";
+import { getCurrency } from "../../utils/functions/index.js";
 import { convertToMinorUnit } from "../../utils/types/index.js";
 import {
   FlutterwaveApiError,
@@ -96,7 +98,9 @@ export const reconcileFlutterwavePayment = async ({
     );
   }
 
-  if (transaction.currency.toUpperCase() !== payment.currency.toUpperCase()) {
+  const currencyCode = getCurrency(payment.currency as Currency);
+
+  if (transaction.currency.toUpperCase() !== currencyCode.toUpperCase()) {
     throw new Error("Flutterwave transaction currency mismatch");
   }
 
@@ -201,6 +205,8 @@ export const initializeFlutterwavePayment = async ({
   customerName,
   phoneNumber,
 }: FlutterwaveInitializeParams) => {
+  const currencyCode = getCurrency(currency as Currency);
+
   const response = await fetch("https://api.flutterwave.com/v3/payments", {
     method: "POST",
     headers: {
@@ -210,7 +216,7 @@ export const initializeFlutterwavePayment = async ({
     body: JSON.stringify({
       tx_ref: reference,
       amount,
-      currency,
+      currency: currencyCode,
       redirect_url: redirectUrl,
       customer: {
         email,

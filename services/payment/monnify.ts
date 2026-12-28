@@ -90,6 +90,8 @@ export const initializeMonnifyPayment = async ({
     throw new Error("Invalid Monnify payment amount");
   }
 
+  const currencyCode = getCurrency(currency as Currency);
+
   const response = await fetch(
     `${getMonnifyBaseUrl(credentials.baseUrl)}/api/v1/merchant/transactions/init-transaction`,
     {
@@ -103,7 +105,7 @@ export const initializeMonnifyPayment = async ({
         customerEmail,
         paymentReference,
         paymentDescription,
-        currencyCode: currency,
+        currencyCode: currencyCode,
         contractCode: credentials.contractCode,
         redirectUrl,
         ...(paymentMethods?.length && { paymentMethods }),

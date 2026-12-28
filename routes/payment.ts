@@ -30,6 +30,7 @@ import {
   fulfillPaidOrder,
   failPayment,
 } from "../services/payment/index.js";
+import { getCurrency } from "../utils/functions/index.js";
 
 const router = Router();
 
@@ -240,13 +241,28 @@ router.post(
       }
 
       if (isBankTransfer) {
+        const foundBankDetails = await prisma.storeBankAccount.findMany({
+          where: { store_id: storeId, is_enabled: true },
+        });
+
+        if (!foundBankDetails)
+          return res.status(404).json({
+            success: false,
+            message: "Active bank details for store not found!",
+          });
+
         return res.status(200).json({
           success: true,
           message: "Bank transfer payment created successfully",
           data: {
             reference: payment.reference,
+            bank_details: foundBankDetails.map((item) => ({
+              bank_name: item.bank_name,
+              account_number: item.account_number,
+              account_name: item.account_name,
+            })),
             amount: convertFromMinorUnit(payment.amount),
-            currency: payment.currency,
+            currency: getCurrency(payment.currency),
             status: payment.status,
             expires_at: payment.expires_at,
           },
@@ -260,7 +276,7 @@ router.post(
           data: {
             reference: payment.reference,
             amount: convertFromMinorUnit(payment.amount),
-            currency: payment.currency,
+            currency: getCurrency(payment.currency),
             status: payment.status,
           },
         });

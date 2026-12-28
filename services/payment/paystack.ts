@@ -280,6 +280,8 @@ export const initializePaystackPayment = async ({
   currency,
   callbackUrl,
 }: PaystackInitializeParams) => {
+  const currencyCode = getCurrency(currency as Currency);
+
   const response = await fetch(
     "https://api.paystack.co/transaction/initialize",
     {
@@ -292,7 +294,7 @@ export const initializePaystackPayment = async ({
         email,
         amount: amount.toString(),
         reference,
-        currency,
+        currency: currencyCode,
         ...(callbackUrl && { callback_url: callbackUrl }),
       }),
       signal: AbortSignal.timeout(15000),

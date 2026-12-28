@@ -23,6 +23,7 @@ export const initializeStripePayment = async ({
   const stripe = new Stripe(secretKey);
 
   const stripeAmount = Number(amount);
+  const currencyCode = getCurrency(currency as Currency).toLowerCase();
 
   if (!Number.isSafeInteger(stripeAmount) || stripeAmount <= 0) {
     throw new Error("Invalid Stripe payment amount");
@@ -38,7 +39,7 @@ export const initializeStripePayment = async ({
     line_items: [
       {
         price_data: {
-          currency: currency.toLowerCase(),
+          currency: currencyCode,
           product_data: {
             name: paymentDescription,
           },
