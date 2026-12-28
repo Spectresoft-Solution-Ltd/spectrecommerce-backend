@@ -37,11 +37,20 @@ const createOrderSchema = z.object({
     phone: z.string().trim().min(7, "Enter a valid phone number"),
     address: z.string().trim().min(5, "Enter a delivery address"),
     email: z.email("Enter a valid email address"),
+    country_code: z
+      .string()
+      .trim()
+      .length(2, "Enter a valid country code")
+      .transform((value) => value.toUpperCase()),
+
     state: z.string().trim().min(2, "Enter the delivery state"),
-    area: z.string().trim().min(1).optional(),
+    city: z.string().trim().min(2, "Enter the delivery city"),
     zone_id: z.coerce.number().int().positive(),
+    area_id: z.coerce.number().int().positive().optional(),
   }),
 });
+
+export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
 export async function validateCreateOrderInput(
   req: Request,
@@ -60,9 +69,11 @@ export async function validateCreateOrderInput(
     }
 
     req.body = result.data;
-    next();
+
+    return next();
   } catch (err) {
     console.error("Failed to validate order inputs:", err);
+
     return res.status(500).json({
       success: false,
       message: "Could not validate order input",

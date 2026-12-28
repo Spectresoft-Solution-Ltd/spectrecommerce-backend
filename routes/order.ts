@@ -7,6 +7,7 @@ import {
 } from "../middleware/auth.js";
 import { ensureGuestId } from "../middleware/cart.js";
 import {
+  CreateOrderInput,
   validateCreateOrderInput,
   validateGetOrdersQuery,
   validateGetStoreOrdersQuery,
@@ -26,7 +27,6 @@ import type { OrdersWhereInput } from "../generated/prisma/models/Orders.js";
 
 const router = Router();
 
-// Create order (reserves inventory)
 router.post(
   "/orders",
   optionalAuthenticate,
@@ -37,6 +37,7 @@ router.post(
       const user = req.user;
       const guestId: string | undefined = req.cookies?.guest_id;
 
+      // Identify the customer.
       if (!user && !guestId) {
         return res.status(400).json({
           success: false,
@@ -44,22 +45,39 @@ router.post(
         });
       }
 
-      const { store_id, currency, shipping } = req.body;
+      const { store_id, currency, shipping } = req.body as CreateOrderInput;
+
       const userId = user ? Number(user.sub) : null;
+
       const cacheKey = user ? `cart:user:${user.sub}` : `cart:guest:${guestId}`;
 
       const createdOrder = await prisma.$transaction(async (tx) => {
+        // 1. Retrieve customer's cart for this store
         const cart = await tx.cart.findUnique({
           where: userId
-            ? { store_id_user_id: { store_id, user_id: userId } }
-            : { store_id_guest_id: { store_id, guest_id: guestId! } },
+            ? {
+                store_id_user_id: {
+                  store_id,
+                  user_id: userId,
+                },
+              }
+            : {
+                store_id_guest_id: {
+                  store_id,
+                  guest_id: guestId!,
+                },
+              },
+
           include: {
             cartItems: {
               include: {
                 product: {
                   include: {
                     prices: true,
-                    productImages: { take: 1 },
+
+                    productImages: {
+                      take: 1,
+                    },
                   },
                 },
               },
@@ -71,48 +89,94 @@ router.post(
           throw new OrderError("Your cart for this store is empty", 400);
         }
 
+        // 2. Validate store-supported currency
+        const storeCurrency = await tx.storeCurrency.findUnique({
+          where: {
+            store_id_currency: {
+              store_id,
+              currency,
+            },
+          },
+        });
+
+        if (!storeCurrency) {
+          throw new OrderError(
+            "This currency is not supported by the store",
+            400,
+          );
+        }
+
+        // 3. Validate shipping zone
         const shippingZone = await tx.storeShippingZone.findFirst({
           where: {
             id: shipping.zone_id,
             store_id,
+            country_code: shipping.country_code,
             is_active: true,
           },
+
           include: {
-            rates: {
-              where: { currency, is_active: true },
-              take: 1,
+            region: {
+              select: {
+                id: true,
+                name: true,
+              },
             },
+
+            rates: {
+              where: {
+                currency,
+                is_active: true,
+              },
+            },
+
             areas: true,
           },
         });
 
         if (!shippingZone) {
           throw new OrderError(
-            "Selected shipping zone is not available for this store",
+            "Selected shipping zone is not available for this store or country",
             404,
           );
         }
 
-        if (shippingZone.state.toLowerCase() !== shipping.state.toLowerCase()) {
+        // 4. Validate shipping state
+        if (
+          shippingZone.state &&
+          shippingZone.state.trim().toLowerCase() !==
+            shipping.state.trim().toLowerCase()
+        ) {
           throw new OrderError(
-            "Selected shipping zone does not match the delivery state",
+            "Selected shipping zone does not cover the delivery state",
             400,
           );
         }
 
-        if (shipping.area && shippingZone.areas.length > 0) {
-          const areaMatches = shippingZone.areas.some(
-            (area) => area.name.toLowerCase() === shipping.area.toLowerCase(),
-          );
-          if (!areaMatches) {
+        // 5. Validate delivery area
+        let selectedArea: (typeof shippingZone.areas)[number] | null = null;
+
+        if (shipping.area_id !== undefined) {
+          selectedArea =
+            shippingZone.areas.find((area) => area.id === shipping.area_id) ??
+            null;
+
+          if (!selectedArea) {
             throw new OrderError(
-              "Selected shipping area is not covered by this shipping zone",
+              "Selected delivery area does not belong to this shipping zone",
               400,
             );
           }
+        } else if (shippingZone.areas.length > 0) {
+          throw new OrderError(
+            "Please select a delivery area for this shipping zone",
+            400,
+          );
         }
 
+        // 6. Validate shipping rate
         const shippingRate = shippingZone.rates[0];
+
         if (!shippingRate) {
           throw new OrderError(
             `Shipping rate for ${currency} is not configured for this zone`,
@@ -122,11 +186,18 @@ router.post(
 
         const shippingFee = shippingRate.delivery_fee;
 
+        // 7. Validate products and calculate subtotal
         let subTotal = 0n;
+
         const orderItemsData = cart.cartItems.map((item) => {
           const product = item.product;
 
-          if (!product || !product.is_active || product.deleted_at !== null) {
+          if (
+            !product ||
+            product.store_id !== store_id ||
+            !product.is_active ||
+            product.deleted_at !== null
+          ) {
             throw new OrderError(
               product
                 ? `"${product.name}" is no longer available`
@@ -135,7 +206,15 @@ router.post(
             );
           }
 
+          if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+            throw new OrderError(
+              `"${product.name}" has an invalid cart quantity`,
+              400,
+            );
+          }
+
           const price = product.prices.find((p) => p.currency === currency);
+
           if (!price) {
             throw new OrderError(
               `"${product.name}" is not available in ${currency}`,
@@ -152,13 +231,13 @@ router.post(
             product_description: product.description,
             unit_price: price.amount,
             quantity: item.quantity,
-            userId,
           };
         });
 
+        // 8. Calculate total
         const total = subTotal + shippingFee;
 
-        // Atomically reserve stock so concurrent orders cannot oversell
+        // 9. Atomically reserve inventory
         await reserveStock(
           tx,
           store_id,
@@ -168,32 +247,60 @@ router.post(
           })),
         );
 
+        // 10. Create order, snapshots and reservation
         const order = await tx.orders.create({
           data: {
             user_id: userId,
+
             guest_id: userId ? null : guestId!,
+
             store_id,
+
             order_number: generateOrderNumber(),
+
             status: "PENDING",
+
             sub_total: subTotal,
+
             shipping_fee: shippingFee,
+
             total,
+
             currency,
+
             storeShippingZoneId: shippingZone.id,
+
+            // Shipping snapshots
             shipping_name: shipping.name,
+
             shipping_phone: shipping.phone,
+
             shipping_address: shipping.address,
+
             shipping_mail: shipping.email,
+
+            shipping_country: shipping.country_code,
+
             shipping_state: shipping.state,
+
+            shipping_city: shipping.city,
+
             shipping_zone_name: shippingZone.name,
-            shipping_area: shipping.area ?? null,
+
+            shipping_area: selectedArea?.name ?? null,
+
+            // Order item snapshots
             orderItems: {
               create: orderItemsData,
             },
+
+            // Inventory reservation
             inventoryReservation: {
               create: {
                 status: "ACTIVE",
+
                 expires_at: new Date(Date.now() + RESERVATION_TTL_MS),
+
                 items: {
                   create: cart.cartItems.map((item) => ({
                     product_id: item.product_id,
@@ -203,8 +310,10 @@ router.post(
               },
             },
           },
+
           include: {
             orderItems: true,
+
             inventoryReservation: {
               include: {
                 items: true,
@@ -213,12 +322,23 @@ router.post(
           },
         });
 
-        await tx.cartItem.deleteMany({ where: { cart_id: cart.id } });
-        await tx.cart.delete({ where: { id: cart.id } });
+        // 11. Delete cart after successful order creation
+        await tx.cartItem.deleteMany({
+          where: {
+            cart_id: cart.id,
+          },
+        });
+
+        await tx.cart.delete({
+          where: {
+            id: cart.id,
+          },
+        });
 
         return order;
       });
 
+      // 12. Invalidate Redis after transaction commits
       try {
         await redis.del(cacheKey);
       } catch (redisError) {
@@ -228,6 +348,7 @@ router.post(
       return res.status(201).json({
         success: true,
         message: "Order created successfully",
+
         data: serializeBigInt(createdOrder),
       });
     } catch (err) {
@@ -239,6 +360,7 @@ router.post(
       }
 
       console.error("Failed to create order:", err);
+
       return res.status(500).json({
         success: false,
         message: "Could not create order",
