@@ -109,7 +109,7 @@ router.post(
         });
       }
 
-      const amount = foundOrder.sub_total;
+      const amount = foundOrder.total;
       const currency = foundOrder.currency;
 
       const foundPaymentConfiguration = isProvider

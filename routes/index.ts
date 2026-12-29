@@ -8,6 +8,7 @@ import locationRouter from "./locations.js";
 import payStackRouter from "./validate_paystack_credentials.js";
 import flutterwaveRouter from "./validate_flutterwave_credentials.js";
 import monnifyRouter from "./validate_monnify_credentials.js";
+import paymentRouter from "./payment.js";
 
 const api = Router();
 
@@ -17,6 +18,7 @@ api.use(storeRouter);
 api.use(productRouter);
 api.use(cartRouter);
 api.use(locationRouter);
+api.use(paymentRouter);
 api.use(payStackRouter);
 api.use(flutterwaveRouter);
 api.use(monnifyRouter);

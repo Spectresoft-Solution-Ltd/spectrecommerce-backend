@@ -9,19 +9,17 @@ const validatePaymentInputs = (
 ) => {
   try {
     const paymentSchema = z.object({
-      body: z.object({
-        order_id: z.coerce.number().min(1, "Invalid order ID"),
-        store_id: z.coerce.number().min(1, "Invalid store ID given"),
-        payment_method: z.discriminatedUnion("name", [
-          z.object({
-            name: z.literal(PaymentMethods.PROVIDER),
-            provider: z.enum(["paystack", "monnify", "stripe", "flutterwave"]),
-          }),
-          z.object({
-            name: z.literal(PaymentMethods.BANK_TRANSFER),
-          }),
-        ]),
-      }),
+      order_id: z.coerce.number().min(1, "Invalid order ID"),
+      store_id: z.coerce.number().min(1, "Invalid store ID given"),
+      payment_method: z.discriminatedUnion("name", [
+        z.object({
+          name: z.literal(PaymentMethods.PROVIDER),
+          provider: z.enum(["paystack", "monnify", "stripe", "flutterwave"]),
+        }),
+        z.object({
+          name: z.literal(PaymentMethods.BANK_TRANSFER),
+        }),
+      ]),
       headers: z.object({
         u_key: z
           .string()
@@ -33,7 +31,7 @@ const validatePaymentInputs = (
     });
 
     const result = paymentSchema.safeParse({
-      body: req.body,
+      ...req.body,
       headers: req.headers,
     });
 
