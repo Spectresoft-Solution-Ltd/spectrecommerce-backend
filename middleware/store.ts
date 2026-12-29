@@ -428,19 +428,45 @@ const validateProviderConfigInputs = async (
   next: NextFunction,
 ) => {
   try {
+    const baseSchema = z.object({
+      id: z.string().optional(),
+      is_enabled: z.boolean().default(true),
+    });
+
     const inputSchema = z
       .array(
-        z.object({
-          id: z.string().optional(),
-          provider: z.string().min(1),
-          public_key: z.string().min(1),
-          secret_key: z.string().min(1),
-          is_enabled: z.boolean().default(true),
-        }),
+        z.discriminatedUnion("provider", [
+          baseSchema.extend({
+            provider: z.literal("monnify"),
+            api_key: z.string().min(1),
+            contract_code: z.string().min(1),
+            secret_key: z.string().min(1),
+          }),
+
+          baseSchema.extend({
+            provider: z.literal("paystack"),
+            public_key: z.string().min(1),
+            secret_key: z.string().min(1),
+          }),
+
+          baseSchema.extend({
+            provider: z.literal("stripe"),
+            public_key: z.string().min(1),
+            secret_key: z.string().min(1),
+          }),
+
+          baseSchema.extend({
+            provider: z.literal("flutterwave"),
+            public_key: z.string().min(1),
+            secret_key: z.string().min(1),
+            webhook_secret: z.string().min(1),
+          }),
+        ]),
       )
       .min(1, "add a payment configuration");
 
     const result = inputSchema.safeParse(req.body);
+
     if (!result.success) {
       return res.status(400).json({
         message: "invalid or missing request body",
@@ -452,8 +478,9 @@ const validateProviderConfigInputs = async (
     next();
   } catch (err) {
     console.error("Problem validating store payment config:", err);
-    res.status(500).json({
-      message: "Problem validation store payment config inputs",
+
+    return res.status(500).json({
+      message: "Problem validating store payment config inputs",
       success: false,
     });
   }

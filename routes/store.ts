@@ -804,45 +804,78 @@ router.patch(
   async (req: Request, res: Response) => {
     try {
       const user = req.user;
-      if (!user)
-        return res
-          .status(401)
-          .json({ success: false, message: "Authentication required!" });
 
-      const { payment_providers = [] } = req.body;
-      const { store_id } = req.params;
-      const storeId = Number(store_id);
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication required!",
+        });
+      }
 
-      await prisma.$transaction(
-        payment_providers.map((provider: PaymentProviders) => {
-          const { id, secret_key, ...data } = provider;
+      const payment_providers = req.body as PaymentProviders[];
+      const storeId = Number(req.params.store_id);
 
-          if (id) {
-            return prisma.storePaymentProvider.updateMany({
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid store ID",
+        });
+      }
+
+      await prisma.$transaction(async (tx) => {
+        for (const provider of payment_providers as PaymentProviders[]) {
+          const { id, secret_key, webhook_secret, api_key, ...data } = provider;
+
+          const publicKey =
+            provider.provider === "monnify"
+              ? "monnify_public_key"
+              : data.public_key;
+
+          const existingProvider = await tx.storePaymentProvider.findFirst({
+            where: {
+              store_id: storeId,
+              provider: provider.provider,
+            },
+          });
+
+          const updateData = {
+            ...data,
+            public_key: publicKey,
+            ...(secret_key && {
+              secret_key: encryptData(secret_key),
+            }),
+            ...(webhook_secret && {
+              webhook_secret: encryptData(webhook_secret),
+            }),
+            ...(api_key && {
+              api_key: encryptData(api_key),
+            }),
+          };
+
+          if (existingProvider) {
+            await tx.storePaymentProvider.update({
               where: {
-                id: Number(id),
-                store_id: storeId,
+                id: existingProvider.id,
               },
+              data: updateData,
+            });
+          } else {
+            await tx.storePaymentProvider.create({
               data: {
                 ...data,
-                ...(secret_key && {
-                  secret_key: encryptData(secret_key),
-                }),
+                public_key: publicKey,
+                secret_key: secret_key ? encryptData(secret_key) : "",
+                api_key: api_key ? encryptData(api_key) : null,
+                webhook_secret: webhook_secret
+                  ? encryptData(webhook_secret)
+                  : "",
+                is_enabled: data.is_enabled ?? true,
+                store_id: storeId,
               },
             });
           }
-
-          return prisma.storePaymentProvider.create({
-            data: {
-              ...data,
-              secret_key: secret_key ? encryptData(secret_key) : "",
-              is_enabled: data.is_enabled ? true : false,
-              webhook_secret: "",
-              store_id: storeId,
-            },
-          });
-        }),
-      );
+        }
+      });
 
       return res.status(200).json({
         success: true,
@@ -850,9 +883,11 @@ router.patch(
       });
     } catch (err) {
       console.error("Problem configuring store provider", err);
-      return res
-        .status(500)
-        .json({ message: "Problem configuring store provider" });
+
+      return res.status(500).json({
+        success: false,
+        message: "Problem configuring store provider",
+      });
     }
   },
 );

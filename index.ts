@@ -9,12 +9,36 @@ import "dotenv/config";
 import cookieParser from "cookie-parser";
 import { invalidCsrfTokenError } from "./lib/doublecsrf.js";
 import api from "./routes/index.js";
+import paystackRouter from "./routes/webhooks/paystack.js";
+import flutterwaveRouter from "./routes/webhooks/flutterwave.js";
+import monnifyRouter from "./routes/webhooks/monnify.js";
+import stripeRouter from "./routes/webhooks/stripe.js";
 
 const app = express();
 
 app.set("trust proxy", 1);
 
 app.use(cookieParser());
+
+app.use(
+  "/webhooks/paystack",
+  express.raw({ type: "application/json" }),
+  paystackRouter,
+);
+
+app.use("/webhooks/flutterwave", express.json(), flutterwaveRouter);
+
+app.use(
+  "/webhooks/monnify",
+  express.raw({ type: "application/json" }),
+  monnifyRouter,
+);
+
+app.use(
+  "/webhooks/stripe",
+  express.raw({ type: "application/json" }),
+  stripeRouter,
+);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

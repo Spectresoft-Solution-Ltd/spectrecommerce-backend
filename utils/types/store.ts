@@ -16,6 +16,8 @@ export interface PaymentProviders {
   provider: string;
   public_key: string;
   secret_key: string;
+  api_key?: string;
+  webhook_secret?: string;
   is_enabled?: boolean;
 }
 
