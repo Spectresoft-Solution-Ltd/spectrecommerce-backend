@@ -53,7 +53,12 @@ router.post(
       }
 
       const secretKey = decryptData(providerConfig.secret_key);
-      const webhookSecret = decryptData(providerConfig.webhook_secret);
+
+      let webhookSecret;
+
+      if (providerConfig.webhook_secret) {
+        webhookSecret = decryptData(providerConfig.webhook_secret);
+      }
 
       const signatureValid = verifyPaystackWebhookSignature({
         rawBody,
@@ -61,8 +66,8 @@ router.post(
           string | undefined,
         legacySignature: req.headers["x-paystack-signature"] as
           string | undefined,
-        webhookSecret,
         secretKey,
+        webhookSecret,
       });
 
       if (!signatureValid) {

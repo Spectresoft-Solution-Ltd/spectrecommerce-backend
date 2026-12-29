@@ -97,28 +97,28 @@ router.post(
 
       let endpointCode = providerConfig.webhook_endpoint_code;
 
+      const endpoint = await createPaystackWebhookEndpoint({
+        secretKey,
+        name: "SpectreCommerce Payment Confirmation",
+        webhookUrl,
+        endpointCode: providerConfig.webhook_endpoint_code,
+      });
+
+      endpointCode = endpoint.webhook_url_code;
+
+      console.log(endpoint, "is endpoint");
+
       if (!endpointCode) {
-        const endpoint = await createPaystackWebhookEndpoint({
-          secretKey,
-          name: "SpectreCommerce Payment Confirmation",
-          webhookUrl,
-          endpointCode: providerConfig.webhook_endpoint_code,
-        });
-
-        endpointCode = endpoint.webhook_url_code;
-
-        if (!endpointCode) {
-          throw new Error("Paystack did not return a webhook endpoint code");
-        }
-
-        await prisma.storePaymentProvider.update({
-          where: { id: providerConfig.id },
-          data: {
-            webhook_url: webhookUrl,
-            webhook_endpoint_code: endpointCode,
-          },
-        });
+        throw new Error("Paystack did not return a webhook endpoint code");
       }
+
+      await prisma.storePaymentProvider.update({
+        where: { id: providerConfig.id },
+        data: {
+          webhook_url: webhookUrl,
+          webhook_endpoint_code: endpointCode,
+        },
+      });
 
       // 4. Ask Paystack to send a signed ping to our webhook.
       const ping = await pingPaystackWebhookEndpoint({

@@ -11,8 +11,8 @@ export const verifyPaystackWebhookSignature = ({
   rawBody: Buffer;
   paystackSignature?: string;
   legacySignature?: string;
-  webhookSecret: string;
   secretKey: string;
+  webhookSecret?: string;
 }): boolean => {
   if (!Buffer.isBuffer(rawBody)) return false;
 
@@ -58,16 +58,20 @@ export const verifyPaystackWebhookSignature = ({
       return false;
     }
 
-    const expected = crypto
-      .createHmac("sha512", webhookSecret)
-      .update(`${timestamp}.`)
-      .update(rawBody)
-      .digest();
+    let expected: NonSharedBuffer | undefined;
+    if (webhookSecret) {
+      expected = crypto
+        .createHmac("sha512", webhookSecret)
+        .update(`${timestamp}.`)
+        .update(rawBody)
+        .digest();
+    }
 
     return signatures.some((signature) => {
       if (!/^[0-9a-f]{128}$/.test(signature)) return false;
 
-      return crypto.timingSafeEqual(expected, Buffer.from(signature, "hex"));
+      if (expected)
+        return crypto.timingSafeEqual(expected, Buffer.from(signature, "hex"));
     });
   }
 
