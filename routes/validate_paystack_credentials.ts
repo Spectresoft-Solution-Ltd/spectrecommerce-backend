@@ -102,6 +102,7 @@ router.post(
           secretKey,
           name: "SpectreCommerce Payment Confirmation",
           webhookUrl,
+          endpointCode: providerConfig.webhook_endpoint_code,
         });
 
         endpointCode = endpoint.webhook_url_code;

@@ -25,7 +25,7 @@ async function paystackRequest<T>({
 }: {
   secretKey: string;
   path: string;
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: Record<string, unknown>;
 }): Promise<PaystackApiResponse<T>> {
   let response: Response;
@@ -89,10 +89,12 @@ export const createPaystackWebhookEndpoint = async ({
   secretKey,
   name,
   webhookUrl,
+  endpointCode,
 }: {
   secretKey: string;
   name: string;
   webhookUrl: string;
+  endpointCode?: string | null;
 }): Promise<PaystackWebhookEndpoint> => {
   const parsedUrl = new URL(webhookUrl);
 
@@ -100,20 +102,27 @@ export const createPaystackWebhookEndpoint = async ({
     throw new Error("Paystack webhook URL must use HTTPS");
   }
 
+  const isUpdate = Boolean(endpointCode);
+
   const response = await paystackRequest<PaystackWebhookEndpoint>({
     secretKey,
-    path: "/integration/webhooks/endpoints",
-    method: "POST",
-    body: {
-      name: name.slice(0, 120),
-      url: webhookUrl,
-      events: ["charge.success", "charge.failed"],
-    },
+    path: isUpdate
+      ? `/integration/webhooks/endpoints/${encodeURIComponent(endpointCode!)}`
+      : "/integration/webhooks/endpoints",
+    method: isUpdate ? "PATCH" : "POST",
+    body: isUpdate
+      ? {
+          url: webhookUrl,
+        }
+      : {
+          name: name.slice(0, 120),
+          url: webhookUrl,
+          events: ["charge.success", "charge.failed"],
+        },
   });
 
   return response.data;
 };
-
 export const pingPaystackWebhookEndpoint = async ({
   secretKey,
   endpointCode,

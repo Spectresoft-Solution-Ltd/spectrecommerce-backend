@@ -32,6 +32,7 @@ export type PaystackWebhookEndpoint = {
   enabled: boolean;
   events: string[];
   event_count: number;
+  // method: "PATCH" | "POST" | "GET" | "PUT" | "DELETE";
 };
 
 export type PaystackPingResult = {
